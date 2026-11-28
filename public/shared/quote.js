@@ -2,7 +2,9 @@
 // Il preventivo NON si salva (scelta di Mattia): si calcola, si prepara il messaggio e si invia.
 // Usato dall'app; le impostazioni (per casa) le controlla anche il server.
 
-import { addDays, daysBetween, isIsoDate, overlaps } from './dates.js';
+import { addDays, daysBetween, isIsoDate, overlaps, weekday } from './dates.js';
+import { stayAccount } from './accounting.js';
+import { keepBp } from './pricing.js';
 import { fmtEuro } from './money.js';
 import { euroEn } from './contract-en.js';
 import { touristTax } from './tax.js';
@@ -12,7 +14,7 @@ export const DEFAULT_QUOTE = {
   validity_days: 7,
   security_cents: 25000,
   min_nights: [0, 0, 0, 0, 0, 0, 5, 5, 0, 0, 0, 0],
-  window_days: 7,
+  window_days: 3,
   long_stay: [{ nights: 7, pct: 5 }, { nights: 14, pct: 10 }],
   early: { days: 120, pct: 5 },
   last_minute: { days: 14, pct: 10 },
@@ -21,6 +23,12 @@ export const DEFAULT_QUOTE = {
   note: '',
   note_en: '',
 };
+
+/** Giorni prima e dopo la settimana (dello stesso periodo degli anni scorsi) che il confronto può usare. */
+export const MAX_WINDOW_DAYS = 3;
+
+/** Peso del mercato (case simili su Airbnb) nel prezzo consigliato quando c'è anche lo storico: 60% mercato, 40% storico. */
+export const MARKET_WEIGHT = 0.6;
 
 export const EXTRA_UNITS = {
   persona: { it: 'a persona per tutto il soggiorno', en: 'per person for the whole stay', short: 'a persona' },
@@ -54,8 +62,11 @@ export function checkQuoteSettings(input) {
   if (v.validity_days === null) return bad('Validità: da 1 a 60 giorni', 'validity_days');
   v.security_cents = int(input.security_cents ?? 0, 0, 1000000);
   if (v.security_cents === null) return bad('Cauzione non valida', 'security_cents');
+  // Solo pochi giorni prima e dopo (Mattia, 28/11: i prezzi cambiano di settimana in settimana).
+  // Valori vecchi più alti (es. 7 o 20) restano validi ma si riportano al massimo, per non perdere le altre impostazioni.
   v.window_days = int(input.window_days ?? DEFAULT_QUOTE.window_days, 0, 60);
-  if (v.window_days === null) return bad('Periodo simile: da 0 a 60 giorni', 'window_days');
+  if (v.window_days === null) return bad(`Periodo simile: da 0 a ${MAX_WINDOW_DAYS} giorni`, 'window_days');
+  v.window_days = Math.min(v.window_days, MAX_WINDOW_DAYS);
   const mn = input.min_nights ?? DEFAULT_QUOTE.min_nights;
   if (!Array.isArray(mn) || mn.length !== 12) return bad('Servono le notti minime dei 12 mesi', 'min_nights');
   v.min_nights = mn.map((x) => int(x === '' || x === null ? 0 : x, 0, 60));
@@ -114,34 +125,69 @@ function yearsBack(iso, k) {
 }
 
 /**
- * Prezzo a notte dei soggiorni degli anni precedenti in un periodo simile (le stesse date ± window giorni).
- * Media pesata sulle notti che cadono nel periodo. Solo soggiorni conclusi, non cancellati, con il prezzo.
- * Restituisce { perNight, count, stays: [...] } (perNight = null se non c'è niente).
+ * La stessa settimana k anni prima: la data più vicina con lo stesso giorno della settimana (al massimo 3 giorni
+ * di scarto). Così un sabato-sabato si confronta con il sabato-sabato corrispondente, non con date a cavallo.
  */
-export function historyPrice(bookings, houseId, checkIn, checkOut, { windowDays = 20, today, years = 6 } = {}) {
+export function sameWeekBack(iso, k) {
+  const d = yearsBack(iso, k);
+  let delta = (weekday(iso) - weekday(d) + 7) % 7;
+  if (delta > 3) delta -= 7;
+  return addDays(d, delta);
+}
+
+/**
+ * Prezzo a notte dei soggiorni degli anni precedenti nella STESSA SETTIMANA (stesso giorno della settimana)
+ * ± windowDays giorni, non di più (i prezzi cambiano di settimana in settimana). Media pesata sulle notti
+ * che cadono nel periodo. Solo soggiorni conclusi, non cancellati, con il prezzo.
+ * Con `acc` (regole della contabilità) i prezzi di Airbnb e Booking si riportano al prezzo in diretta che lascia
+ * in tasca lo stesso netto (commissioni del tempo comprese): così si confrontano prezzi dello stesso tipo.
+ * Restituisce { perNight, count, stays: [...], from, to } (perNight = null se non c'è niente).
+ */
+export function historyPrice(bookings, houseId, checkIn, checkOut, { windowDays = DEFAULT_QUOTE.window_days, today, years = 6, acc = null } = {}) {
+  const w = Math.max(0, Math.min(windowDays, MAX_WINDOW_DAYS));
+  const n = daysBetween(checkIn, checkOut);
   const stays = [];
   let sum = 0;
   let weight = 0;
   for (let k = 1; k <= years; k++) {
-    const ws = yearsBack(addDays(checkIn, -windowDays), k);
-    const we = yearsBack(addDays(checkOut, windowDays), k);
+    const start = sameWeekBack(checkIn, k);
+    const ws = addDays(start, -w);
+    const we = addDays(start, n + w);
     for (const b of bookings) {
       if (b.house_id !== houseId || b.stage === 'cancellata' || !(b.total_cents > 0)) continue;
       if (today && b.check_out > today) continue;
       if (!overlaps(b.check_in, b.check_out, ws, we)) continue;
-      const n = daysBetween(b.check_in, b.check_out);
-      if (n < 1) continue;
+      const nights = daysBetween(b.check_in, b.check_out);
+      if (nights < 1) continue;
       const from = b.check_in > ws ? b.check_in : ws;
       const to = b.check_out < we ? b.check_out : we;
       const inWindow = daysBetween(from, to);
-      const perNight = Math.round(b.total_cents / n);
-      stays.push({ id: b.id, check_in: b.check_in, check_out: b.check_out, nights: n, guests: b.guests, channel: b.channel, perNight, inWindow });
+      const paidNight = Math.round(b.total_cents / nights);
+      let perNight = paidNight;
+      if (acc && b.channel !== 'diretto') {
+        const a = stayAccount(b, { extras: [], expenses: [], settings: acc });
+        const keepDirect = keepBp(acc, 'diretto', b.check_in);
+        if (a.nights && keepDirect > 0) perNight = Math.round(((a.price - a.commission - a.cedolare) / a.nights) * 10000 / keepDirect);
+      }
+      stays.push({ id: b.id, check_in: b.check_in, check_out: b.check_out, nights, guests: b.guests, channel: b.channel, perNight, paidNight, inWindow });
       sum += perNight * inWindow;
       weight += inWindow;
     }
   }
   stays.sort((a, b) => (a.check_in < b.check_in ? 1 : -1));
-  return { perNight: weight ? Math.round(sum / weight) : null, count: stays.length, stays };
+  return { perNight: weight ? Math.round(sum / weight) : null, count: stays.length, stays, windowDays: w };
+}
+
+/**
+ * Prezzo a notte delle case simili su Airbnb (quello che paga l'ospite) riportato al prezzo in diretta che lascia
+ * in tasca lo stesso netto: guest × (quanto resta su Airbnb) / (quanto resta in diretta).
+ */
+export function marketDirectNight(guestNight, acc, date) {
+  if (!(guestNight > 0)) return null;
+  const keepDirect = keepBp(acc, 'diretto', date);
+  const keepAirbnb = keepBp(acc, 'airbnb', date);
+  if (keepDirect <= 0 || keepAirbnb <= 0) return null;
+  return Math.round((guestNight * keepAirbnb) / keepDirect);
 }
 
 /* ------------------------------ Prezzo consigliato ------------------------------ */
@@ -149,13 +195,21 @@ export function historyPrice(bookings, houseId, checkIn, checkOut, { windowDays 
 const round10 = (cents) => Math.round(cents / 1000) * 1000;
 
 /**
- * Prezzo consigliato: media dello storico × notti, poi le correzioni (soggiorno lungo, anticipo, ultimo minuto).
- * Restituisce { base, adjustments: [{ label, pct }], total, perNight } oppure null se manca lo storico.
+ * Prezzo consigliato: prezzo a notte di partenza × notti, poi le correzioni (soggiorno lungo, anticipo, ultimo minuto).
+ * Prezzo di partenza: storico della stessa settimana e mercato delle case simili su Airbnb (già riportato al prezzo
+ * in diretta, `marketNight`); con tutti e due conta per il 60% il mercato (più indicativo, Mattia 28/11) e per il 40%
+ * lo storico; con uno solo, quello.
+ * Restituisce { base, baseNight, source: 'mix' | 'storico' | 'mercato', adjustments: [{ label, pct }], total, perNight }
+ * oppure null se mancano tutti e due.
  */
-export function suggestPrice(history, { checkIn, checkOut, today, settings }) {
-  if (!history || !history.perNight) return null;
+export function suggestPrice(history, { checkIn, checkOut, today, settings, marketNight = null }) {
+  const hist = history && history.perNight > 0 ? history.perNight : null;
+  const mkt = marketNight > 0 ? marketNight : null;
+  if (!hist && !mkt) return null;
+  const baseNight = hist && mkt ? Math.round(mkt * MARKET_WEIGHT + hist * (1 - MARKET_WEIGHT)) : hist || mkt;
+  const source = hist && mkt ? 'mix' : hist ? 'storico' : 'mercato';
   const n = daysBetween(checkIn, checkOut);
-  const base = history.perNight * n;
+  const base = baseNight * n;
   const adjustments = [];
   const long = [...settings.long_stay].reverse().find((x) => n >= x.nights);
   if (long) adjustments.push({ label: `Soggiorno di ${n} notti (da ${long.nights})`, pct: -long.pct });
@@ -167,7 +221,7 @@ export function suggestPrice(history, { checkIn, checkOut, today, settings }) {
   }
   const pct = adjustments.reduce((s, x) => s + x.pct, 0);
   const total = Math.max(1000, round10(base * (1 + pct / 100)));
-  return { base, adjustments, total, perNight: Math.round(total / n) };
+  return { base, baseNight, source, adjustments, total, perNight: Math.round(total / n) };
 }
 
 /** Acconto: percentuale del prezzo, arrotondata a 50 € (mai più del prezzo). */

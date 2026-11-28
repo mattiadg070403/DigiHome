@@ -3,7 +3,7 @@
 // Scelte di Mattia (23/11/2026): tutte e due le case, separate; 10 case simili per casa; sintesi + consigli.
 // Solo dati pubblici degli annunci (niente nomi degli host, niente recensioni). Usato dall'app e dal server.
 
-import { isIsoDate } from './dates.js';
+import { addDays, daysBetween, isIsoDate } from './dates.js';
 
 export const MAX_SELECTED = 10;
 export const MAX_CANDIDATES = 15;
@@ -331,13 +331,24 @@ function latestCleaning(prices, chosen) {
   return out;
 }
 
-/** Sintesi per il preventivo: settimane toccate dal soggiorno con i dati di mercato. */
-export function quoteMarket(prices, comps, houseId, weekStarts) {
+/**
+ * Sintesi per il preventivo: settimane toccate dal soggiorno con i dati di mercato.
+ * Con checkIn/checkOut il prezzo a notte pesa ogni settimana per le notti del soggiorno che ci cadono.
+ */
+export function quoteMarket(prices, comps, houseId, weekStarts, { checkIn = null, checkOut = null } = {}) {
   const parts = weekStarts.map((ws) => ({ ws, m: weekMarket(prices, comps, houseId, ws) })).filter((x) => x.m);
   if (!parts.length) return null;
-  const meds = parts.filter((x) => x.m.median).map((x) => x.m.median / 7);
+  const nightsIn = (ws) => {
+    if (!isIsoDate(checkIn) || !isIsoDate(checkOut)) return 1;
+    const we = addDays(ws, 7);
+    const from = checkIn > ws ? checkIn : ws;
+    const to = checkOut < we ? checkOut : we;
+    return Math.max(0, daysBetween(from, to));
+  };
+  const meds = parts.filter((x) => x.m.median).map((x) => ({ night: x.m.median / 7, w: nightsIn(x.ws) })).filter((x) => x.w > 0);
+  const wsum = meds.reduce((s, x) => s + x.w, 0);
   return {
-    perNight: meds.length ? Math.round(meds.reduce((s, x) => s + x, 0) / meds.length) : null,
+    perNight: wsum ? Math.round(meds.reduce((s, x) => s + x.night * x.w, 0) / wsum) : null,
     taken: parts.reduce((s, x) => s + x.m.taken, 0), checked: parts.reduce((s, x) => s + x.m.checked, 0),
     weeks: parts,
   };

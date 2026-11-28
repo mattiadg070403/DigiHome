@@ -673,7 +673,7 @@ function quoteSettingsDialog(ctx, house) {
       h('p', { class: 'muted small', text: 'Solo un avviso nel preventivo, non un blocco. Vuoto = nessun minimo.' }),
       minGrid,
       h('h3', { text: 'Prezzo consigliato' }),
-      field('Periodo simile: giorni prima e dopo le date', windowDays, { hint: 'La media usa i soggiorni degli anni passati nelle stesse date ± questi giorni (di solito 7)' }),
+      field('Periodo simile: giorni prima e dopo la settimana', windowDays, { hint: 'Lo storico usa la stessa settimana degli anni passati ± questi giorni (da 0 a 3: i prezzi cambiano di settimana in settimana)' }),
       h('p', { class: 'muted small', text: 'Correzioni automatiche (vuoto o 0 = nessuna):' }),
       pair(long[0].nights, long[0].pct, 'Soggiorno lungo: da notti', 'sconto %'),
       pair(long[1].nights, long[1].pct, 'Soggiorno più lungo: da notti', 'sconto %'),

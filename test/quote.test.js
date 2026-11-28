@@ -4,8 +4,10 @@ import { freshDb, addUser } from './d1.js';
 import { runOp, OpError } from '../src/ops.js';
 import { readState } from '../src/state.js';
 import {
-  DEFAULT_QUOTE, checkQuoteSettings, depositFor, extraAmount, historyPrice, quoteChecks, quoteMessage, quoteSettings, rangeText, suggestPrice,
+  DEFAULT_QUOTE, checkQuoteSettings, depositFor, extraAmount, historyPrice, marketDirectNight, quoteChecks, quoteMessage, quoteSettings, rangeText, sameWeekBack, suggestPrice,
 } from '../public/shared/quote.js';
+import { DEFAULT_ACCOUNTING } from '../public/shared/accounting.js';
+import { quoteMarket } from '../public/shared/market.js';
 
 const TAX = { rates: [0, 0, 0, 0, 50, 100, 100, 100, 100, 50, 0, 0], max_nights: null };
 const HOUSE = { id: 'faro-blu', name: 'Faro Blu', max_guests: 10, checkin_time: '14:00', checkout_time: '10:00' };
@@ -22,9 +24,11 @@ test('storico: media a notte pesata sui giorni nel periodo simile, solo anni pas
     bk('2025-08-22', '2025-08-29', 999900, { house_id: 'isola-bella' }),
     bk('2026-08-20', '2026-08-27', 999900), // stesso anno del preventivo: non è storico
   ];
+  // Stessa settimana (stesso giorno della settimana) ± 3 giorni al massimo, anche se si chiedono 20.
   const h = historyPrice(list, 'faro-blu', '2026-08-25', '2026-08-31', { windowDays: 20, today: '2026-11-14' });
   assert.equal(h.count, 2);
-  assert.equal(h.perNight, 25000);
+  assert.equal(h.windowDays, 3);
+  assert.equal(h.perNight, Math.round((30000 * 4 + 20000 * 7) / 11)); // 2025: 4 notti nel periodo, 2024: 7
   assert.equal(historyPrice([], 'faro-blu', '2026-08-25', '2026-08-31', { today: '2026-11-14' }).perNight, null);
 });
 
@@ -98,7 +102,7 @@ test('impostazioni dei preventivi: controlli', () => {
   assert.equal(checkQuoteSettings({ ...DEFAULT_QUOTE, long_stay: [{ nights: 7, pct: 80 }] }).field, 'long_stay');
   assert.equal(checkQuoteSettings({ ...DEFAULT_QUOTE, site_url: 'javascript:alert(1)' }).field, 'site_url');
   assert.equal(checkQuoteSettings({ ...DEFAULT_QUOTE, site_url: 'http://faroblugallipoli.it' }).field, 'site_url');
-  assert.equal(DEFAULT_QUOTE.window_days, 7);
+  assert.equal(DEFAULT_QUOTE.window_days, 3);
   const dup = checkQuoteSettings({ ...DEFAULT_QUOTE, extras: [{ label: 'Garage', price_cents: 1, unit: 'soggiorno' }, { label: 'Garage', price_cents: 2, unit: 'soggiorno' }] });
   assert.notEqual(dup.value.extras[0].id, dup.value.extras[1].id);
   assert.deepEqual(quoteSettings({ quote_settings: '{rotto' }), DEFAULT_QUOTE);
@@ -110,7 +114,7 @@ test('server: impostazioni salvate solo dall’amministratore; ai collaboratori 
   const collab = await addUser(db, { email: 'collab@example.invalid', name: 'Collab', role: 'collaboratore' });
   const h = await db.prepare("SELECT * FROM houses WHERE id = 'faro-blu'").first();
   assert.equal(quoteSettings(h).extras[0].label, 'Garage');
-  assert.equal(quoteSettings(h).window_days, 7);
+  assert.equal(quoteSettings(h).window_days, 3);
   assert.equal(quoteSettings(h).site_url, 'https://faroblugallipoli.it');
   assert.equal(quoteSettings(await db.prepare("SELECT * FROM houses WHERE id = 'isola-bella'").first()).site_url, 'https://isolabellagallipoli.it');
   const qs = { ...quoteSettings(h), validity_days: 10 };
@@ -123,4 +127,56 @@ test('server: impostazioni salvate solo dall’amministratore; ai collaboratori 
   const fb = st.houses.find((x) => x.id === 'faro-blu');
   assert.deepEqual(JSON.parse(fb.contract_public), { city: 'Gallipoli', kwh_day: 30, kwh_price_cents: 40, advance_pct: 30 });
   assert.doesNotMatch(JSON.stringify(fb), /Mario Rossi|Via Segreta/);
+});
+
+test('storico del preventivo: solo la settimana corrispondente (sabato con sabato) e pochi giorni intorno', () => {
+  assert.equal(sameWeekBack('2027-07-03', 1), '2026-07-04'); // sabato → sabato
+  assert.equal(sameWeekBack('2027-07-03', 2), '2025-07-05');
+  const list = [
+    bk('2026-07-04', '2026-07-11', 210000), // stessa settimana: 300 €/notte
+    bk('2026-07-11', '2026-07-18', 280000), // settimana dopo: 400 €/notte, fuori (oltre i 3 giorni tranne 0 notti)
+    bk('2026-06-27', '2026-07-04', 140000), // settimana prima: fuori
+    bk('2026-07-12', '2026-07-14', 100000), // a ridosso, dentro i 3 giorni: 500 €/notte, 2 notti
+  ];
+  const h = historyPrice(list, 'faro-blu', '2027-07-03', '2027-07-10', { windowDays: 3, today: '2026-11-28' });
+  // Periodo 01/07–14/07 (la settimana ± 3 giorni): la stessa settimana per intero, 3 notti delle settimane
+  // prima e dopo e le 2 notti a ridosso; le settimane più lontane non entrano mai.
+  assert.equal(h.count, 4);
+  assert.equal(h.perNight, Math.round((30000 * 7 + 40000 * 3 + 20000 * 3 + 50000 * 2) / 15));
+  assert.equal(historyPrice([bk('2026-07-18', '2026-07-25', 999900)], 'faro-blu', '2027-07-03', '2027-07-10', { today: '2026-11-28' }).count, 0);
+  const h0 = historyPrice(list, 'faro-blu', '2027-07-03', '2027-07-10', { windowDays: 0, today: '2026-11-28' });
+  assert.equal(h0.count, 1);
+  assert.equal(h0.perNight, 30000);
+  // Le impostazioni vecchie con 7 o 20 giorni restano valide ma si riportano a 3.
+  const r = checkQuoteSettings({ ...DEFAULT_QUOTE, window_days: 20 });
+  assert.equal(r.ok, true);
+  assert.equal(r.value.window_days, 3);
+});
+
+test('storico del preventivo: Airbnb e Booking riportati al prezzo in diretta con lo stesso netto', () => {
+  const acc = { ...DEFAULT_ACCOUNTING, channels: { ...DEFAULT_ACCOUNTING.channels, airbnb: [{ from: '2000-01-01', pct_bp: 1891, vat: false, withheld: false }] } };
+  const list = [bk('2026-07-04', '2026-07-11', 70000, { channel: 'airbnb' })]; // 100 €/notte pagati su Airbnb
+  const h = historyPrice(list, 'faro-blu', '2027-07-03', '2027-07-10', { windowDays: 0, today: '2026-11-28', acc });
+  // In tasca: 100 − 18,91 − 21 = 60,09 €/notte → in diretta (resta il 79%): 76,06 €
+  assert.equal(h.stays[0].paidNight, 10000);
+  assert.equal(h.perNight, Math.round(((10000 - 1891 - 2100) * 10000) / 7900));
+  assert.equal(marketDirectNight(10000, acc, '2027-07-03'), Math.round(10000 * (10000 - 1891 - 2100) / 7900));
+});
+
+test('prezzo consigliato: mercato delle case simili e storico insieme (60% mercato)', () => {
+  const both = suggestPrice({ perNight: 20000 }, { checkIn: '2027-03-01', checkOut: '2027-03-04', today: '2026-11-14', settings: S, marketNight: 30000 });
+  assert.equal(both.source, 'mix');
+  assert.equal(both.baseNight, 26000); // 0,6 × 300 + 0,4 × 200
+  assert.equal(both.total, 78000);
+  const onlyMarket = suggestPrice({ perNight: null }, { checkIn: '2027-03-01', checkOut: '2027-03-04', today: '2026-11-14', settings: S, marketNight: 30000 });
+  assert.equal(onlyMarket.source, 'mercato');
+  assert.equal(onlyMarket.total, 90000);
+  // Mercato del soggiorno a cavallo di due settimane: pesato sulle notti in ciascuna.
+  const comps = [1, 2].map((i) => ({ house_id: 'faro-blu', listing_id: String(i), selected: 1 }));
+  const prices = [
+    { house_id: 'faro-blu', listing_id: '1', week_start: '2027-07-03', status: 'libera', week_cents: 140000, checked_at: 'x' },
+    { house_id: 'faro-blu', listing_id: '1', week_start: '2027-07-10', status: 'libera', week_cents: 280000, checked_at: 'x' },
+  ];
+  const qm = quoteMarket(prices, comps, 'faro-blu', ['2027-07-03', '2027-07-10'], { checkIn: '2027-07-08', checkOut: '2027-07-16' });
+  assert.equal(qm.perNight, Math.round((20000 * 2 + 40000 * 6) / 8)); // 2 notti a 200, 6 a 400
 });

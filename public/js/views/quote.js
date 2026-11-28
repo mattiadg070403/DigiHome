@@ -8,7 +8,7 @@ import { addDays, daysBetween, isIsoDate, formatItDate } from '../../shared/date
 import { fmtEuro, parseEuro, centsToInput } from '../../shared/money.js';
 import { touristTax, taxSettings, explainTax } from '../../shared/tax.js';
 import { parseContractInfo } from '../../shared/contract.js';
-import { EXTRA_UNITS, depositFor, extraAmount, historyPrice, quoteChecks, quoteMessage, quoteSettings, suggestPrice } from '../../shared/quote.js';
+import { EXTRA_UNITS, MARKET_WEIGHT, depositFor, extraAmount, historyPrice, marketDirectNight, quoteChecks, quoteMessage, quoteSettings, suggestPrice } from '../../shared/quote.js';
 import { waNumber } from './contact.js';
 import { dateRangeField } from '../pickers.js';
 import { occupiedNights } from '../../shared/booking.js';
@@ -144,41 +144,63 @@ export function renderQuote(ctx) {
       icon(c.level === 'ok' ? 'check' : 'alert', { size: 16 }), h('span', { text: c.text })))
       : [h('p', { class: 'muted', text: 'Scegli le date di arrivo e partenza.' })]));
 
-    // Prezzo consigliato
+    // Mercato: case simili su Airbnb nelle settimane del soggiorno (se il confronto è impostato).
+    const acc = accountingSettings(house);
+    let qm = null;
+    let marketNight = null;
+    if (ok) {
+      const ps = pricingSettings(house);
+      const yearWeeks = seasonWeeks(Number(q.checkIn.slice(0, 4)), ps).filter((ws) => ws < q.checkOut && addDays(ws, 7) > q.checkIn);
+      qm = quoteMarket(d.marketPrices || [], d.marketComps || [], house.id, yearWeeks, { checkIn: q.checkIn, checkOut: q.checkOut });
+      marketNight = qm && qm.perNight ? marketDirectNight(qm.perNight, acc, q.checkIn) : null;
+    }
+
+    // Prezzo consigliato: storico della stessa settimana (± pochi giorni) + mercato delle case simili su Airbnb.
     let sug = null;
     let fromList = null;
     if (ok) {
-      const hist = historyPrice(d.bookings, house.id, q.checkIn, q.checkOut, { windowDays: settings.window_days, today: ui.today });
-      sug = suggestPrice(hist, { checkIn: q.checkIn, checkOut: q.checkOut, today: ui.today, settings });
-      // Prima il listino (il prezzo deciso per quelle settimane), poi lo storico come confronto.
-      // (Le notti che non sono nel listino di quell'anno, es. a cavallo di capodanno, lasciano il consiglio allo storico.)
-      fromList = directPriceFromList(listWeeks(d.prices, house.id, Number(q.checkIn.slice(0, 4))), { checkIn: q.checkIn, checkOut: q.checkOut, acc: accountingSettings(house) });
+      const hist = historyPrice(d.bookings, house.id, q.checkIn, q.checkOut, { windowDays: settings.window_days, today: ui.today, acc });
+      sug = suggestPrice(hist, { checkIn: q.checkIn, checkOut: q.checkOut, today: ui.today, settings, marketNight });
+      // Prima il listino (il prezzo deciso per quelle settimane), poi la valutazione come confronto.
+      // (Le notti che non sono nel listino di quell'anno, es. a cavallo di capodanno, lasciano il consiglio alla valutazione.)
+      fromList = directPriceFromList(listWeeks(d.prices, house.id, Number(q.checkIn.slice(0, 4))), { checkIn: q.checkIn, checkOut: q.checkOut, acc });
+      const round1 = (c) => Math.round(c / 100) * 100;
+      const histLine = hist.perNight
+        ? `Storico, stessa settimana degli anni scorsi${hist.windowDays ? ` (± ${hist.windowDays} ${hist.windowDays === 1 ? 'giorno' : 'giorni'})` : ''}: ${fmtEuro(round1(hist.perNight))} a notte (${hist.count} ${hist.count === 1 ? 'soggiorno' : 'soggiorni'})`
+        : 'Storico: nessun soggiorno nella stessa settimana degli anni scorsi';
+      const mktLine = marketNight
+        ? `Case simili su Airbnb: ${fmtEuro(round1(qm.perNight))} a notte per l’ospite → ${fmtEuro(round1(marketNight))} a notte in diretta (stesso netto in tasca)`
+        : qm ? 'Case simili su Airbnb: quasi tutte già occupate in quelle settimane, nessun prezzo da confrontare' : 'Case simili su Airbnb: nessun dato per queste settimane';
+      const mixLine = sug && sug.source === 'mix' ? `Peso: ${Math.round(MARKET_WEIGHT * 100)}% mercato, ${Math.round((1 - MARKET_WEIGHT) * 100)}% storico → ${fmtEuro(round1(sug.baseNight))} a notte` : null;
+      const staysBox = hist.count ? h('details', { class: 'quote-hist' }, h('summary', { text: 'Vedi i soggiorni usati' }),
+        h('ul', null, hist.stays.map((st) => h('li', null,
+          h('span', { text: `${formatItDate(st.check_in)} → ${formatItDate(st.check_out)} · ${st.guests} pers. · ` }), chan(st.channel),
+          h('span', { text: st.channel === 'diretto' ? ` · ${fmtEuro(st.perNight)} a notte` : ` · ${fmtEuro(st.paidNight)} a notte (in diretta: ${fmtEuro(round1(st.perNight))})` })))),
+        h('p', { class: 'muted small', text: 'Airbnb e Booking sono riportati al prezzo in diretta che lascia in tasca lo stesso netto (commissioni di allora).' })) : null;
       const listBox = fromList ? h('div', { class: 'stack acc-tight' },
         h('div', { class: 'quote-suggest' },
           h('div', { class: 'quote-big', text: fmtEuro(fromList.total) }),
-          h('div', { class: 'muted', text: `dal listino · circa ${fmtEuro(Math.round(fromList.total / n / 100) * 100)} a notte` })),
+          h('div', { class: 'muted', text: `dal listino · circa ${fmtEuro(round1(fromList.total / n))} a notte` })),
         h('a', { class: 'small pl-link', href: '#/preventivo/listino', text: 'Apri il listino' })) : null;
-      if (fromList && !sug) {
-        suggestBox.replaceChildren(listBox, h('p', { class: 'muted small', text: 'Nello storico non ci sono soggiorni simili da confrontare.' }));
-      } else if (fromList) {
-        suggestBox.replaceChildren(listBox,
-          h('p', { class: 'muted small', text: `Per confronto, dallo storico: ${fmtEuro(sug.total)} (${fmtEuro(hist.perNight)} a notte negli anni scorsi).` }));
+      if (fromList) {
+        suggestBox.replaceChildren(...[listBox,
+          sug ? h('p', { class: 'muted small', text: `Per confronto, dalla valutazione: ${fmtEuro(sug.total)}.` }) : null,
+          h('ul', { class: 'quote-why' }, h('li', { text: histLine }), h('li', { text: mktLine }), mixLine ? h('li', { text: mixLine }) : null),
+          staysBox].filter(Boolean));
       } else if (!sug) {
         suggestBox.replaceChildren(h('p', { class: 'muted', text: hist.count ? 'Lo storico non basta per un consiglio.'
-          : `Nessun soggiorno degli anni passati tra il ${formatItDate(addDays(q.checkIn, -settings.window_days)).slice(0, 5)} e il ${formatItDate(addDays(q.checkOut, settings.window_days)).slice(0, 5)}: scrivi tu il prezzo. Lo storico si riempie caricando le prenotazioni degli anni scorsi.` }));
+          : 'Nessun soggiorno nella stessa settimana degli anni passati e nessun dato delle case simili su Airbnb: scrivi tu il prezzo. Lo storico si riempie caricando le prenotazioni degli anni scorsi.' }));
       } else {
-        suggestBox.replaceChildren(
+        suggestBox.replaceChildren(...[
           h('div', { class: 'quote-suggest' },
             h('div', { class: 'quote-big', text: fmtEuro(sug.total) }),
             h('div', { class: 'muted', text: `${fmtEuro(sug.perNight)} a notte · ${n} ${n === 1 ? 'notte' : 'notti'}` })),
           h('ul', { class: 'quote-why' },
-            h('li', { text: `Media degli anni scorsi nello stesso periodo: ${fmtEuro(hist.perNight)} a notte (${hist.count} ${hist.count === 1 ? 'soggiorno' : 'soggiorni'})` }),
+            h('li', { text: histLine }),
+            h('li', { text: mktLine }),
+            mixLine ? h('li', { text: mixLine }) : null,
             sug.adjustments.map((a) => h('li', { text: `${a.label}: ${a.pct > 0 ? '+' : '−'}${Math.abs(a.pct)}%` }))),
-          h('details', { class: 'quote-hist' }, h('summary', { text: 'Vedi i soggiorni usati' }),
-            h('ul', null, hist.stays.map((s) => h('li', null,
-              h('span', { text: `${formatItDate(s.check_in)} → ${formatItDate(s.check_out)} · ${s.guests} pers. · ` }), chan(s.channel),
-              h('span', { text: ` · ${fmtEuro(s.perNight)} a notte` })))),
-            h('p', { class: 'muted small', text: 'Per Airbnb e Booking vale il prezzo registrato nella prenotazione.' })));
+          staysBox].filter(Boolean));
       }
     } else suggestBox.replaceChildren(h('p', { class: 'muted', text: 'Il consiglio compare quando scegli le date.' }));
 
@@ -193,27 +215,22 @@ export function renderQuote(ctx) {
     const tax = ok ? touristTax(q.checkIn, q.checkOut, q.guests, taxSet) : null;
     taxLine.textContent = tax ? `Tassa di soggiorno (a parte): ${explainTax(tax, q.guests)}` : '';
 
-    // Mercato: case simili su Airbnb nelle settimane del soggiorno (se il confronto è impostato).
+    // Mercato: quanto sono occupate le case simili e come sta il tuo prezzo rispetto a loro (stesso netto in tasca).
     marketBox.replaceChildren();
-    if (ok) {
-      const ps = pricingSettings(house);
-      const yearWeeks = seasonWeeks(Number(q.checkIn.slice(0, 4)), ps).filter((ws) => ws < q.checkOut && addDays(ws, 7) > q.checkIn);
-      const qm = quoteMarket(d.marketPrices || [], d.marketComps || [], house.id, yearWeeks);
-      if (qm) {
-        const mine = priceC && n ? Math.round(priceC / n) : null;
-        const diff = mine && qm.perNight ? Math.round(((mine - qm.perNight) / qm.perNight) * 100) : null;
-        const takenPct = qm.checked ? Math.round((qm.taken / qm.checked) * 100) : 0;
-        const tip = takenPct >= 70 ? 'Date molto richieste: puoi tenere il prezzo pieno, senza sconti.'
-          : takenPct <= 30 ? 'Molte case simili ancora libere: se l’ospite tratta, hai margine per un piccolo sconto.' : null;
-        marketBox.append(h('div', { class: 'quote-market' },
-          h('strong', { text: 'Mercato su Airbnb' }),
-          h('p', { class: 'small', text: [
-            qm.perNight ? `Case simili libere in quelle settimane: circa ${fmtEuro(Math.round(qm.perNight / 100) * 100)} a notte per l’ospite (pulizie comprese).` : 'Quasi tutte le case simili sono già occupate in quelle settimane.',
-            `Già prenotate: ${qm.taken} su ${qm.checked}.`,
-            diff !== null ? `Il tuo prezzo diretto: ${fmtEuro(Math.round(mine / 100) * 100)} a notte (${diff === 0 ? 'uguale' : `${diff > 0 ? '+' : '−'}${Math.abs(diff)}%`} rispetto a loro).` : null,
-          ].filter(Boolean).join(' ') }),
-          tip ? h('p', { class: 'small ok-text', text: tip }) : null));
-      }
+    if (ok && qm) {
+      const mine = priceC && n ? Math.round(priceC / n) : null;
+      const diff = mine && marketNight ? Math.round(((mine - marketNight) / marketNight) * 100) : null;
+      const takenPct = qm.checked ? Math.round((qm.taken / qm.checked) * 100) : 0;
+      const tip = takenPct >= 70 ? 'Date molto richieste: puoi tenere il prezzo pieno, senza sconti.'
+        : takenPct <= 30 ? 'Molte case simili ancora libere: se l’ospite tratta, hai margine per un piccolo sconto.' : null;
+      marketBox.append(h('div', { class: 'quote-market' },
+        h('strong', { text: 'Mercato su Airbnb' }),
+        h('p', { class: 'small', text: [
+          qm.perNight ? `Case simili libere in quelle settimane: circa ${fmtEuro(Math.round(qm.perNight / 100) * 100)} a notte per l’ospite (pulizie comprese).` : 'Quasi tutte le case simili sono già occupate in quelle settimane.',
+          `Già prenotate: ${qm.taken} su ${qm.checked}.`,
+          diff !== null ? `Il tuo prezzo diretto: ${fmtEuro(Math.round(mine / 100) * 100)} a notte (${diff === 0 ? 'uguale' : `${diff > 0 ? '+' : '−'}${Math.abs(diff)}%`} rispetto al loro prezzo riportato in diretta).` : null,
+        ].filter(Boolean).join(' ') }),
+        tip ? h('p', { class: 'small ok-text', text: tip }) : null));
     }
 
     // Messaggio

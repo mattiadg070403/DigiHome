@@ -4,7 +4,9 @@
 import { h, icon } from '../dom.js';
 import { field, openDialog, setFieldError } from '../ui.js';
 import { fmtEuro } from '../../shared/money.js';
-import { AMENITIES, MAX_SELECTED, amenityReport, checkMarketSettings, listingIdFromUrl, marketSettings, parseCoords } from '../../shared/market.js';
+import { AMENITIES, MAX_SELECTED, amenityReport, checkMarketSettings, listingIdFromUrl, marketSettings, parseCoords, weekMarket } from '../../shared/market.js';
+import { pricingSettings, seasonWeeks, seasonYear } from '../../shared/pricing.js';
+import { fmtShort, todayRome } from '../../shared/dates.js';
 
 const fmtKm = (m) => (m === null || m === undefined ? '' : m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toLocaleString('it-IT', { maximumFractionDigits: 1 })} km`);
 const when = (iso) => (iso ? new Date(iso).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' }) : '—');
@@ -132,6 +134,24 @@ export function marketSettingsDialog(ctx, house) {
     }
     if (!pricePending.length && lastPrice) status.push(h('p', { class: 'muted small', text: `Prezzi aggiornati il ${when(lastPrice)}. Si aggiornano da soli una volta a settimana.` }));
     if (lastErr && !searching && !pricePending.length) status.push(h('p', { class: 'small warn-text', text: `Ultimo errore: ${lastErr.error}` }));
+    // Nota dell'ultimo controllo dei prezzi (es. prezzo arrivato in una forma che non si riesce a leggere).
+    const lastPriceJob = jobs.find((j) => j.kind === 'prices' && j.status === 'done');
+    if (lastPriceJob && lastPriceJob.error) status.push(h('p', { class: 'small warn-text', text: `Nota sull’ultimo controllo: ${lastPriceJob.error}` }));
+    // Settimana per settimana: cosa è arrivato davvero (così si vede subito se agosto ha prezzi o no).
+    const ps = pricingSettings(house);
+    const today = todayRome();
+    const weeks = seasonWeeks(seasonYear(today, ps), ps).filter((ws) => ws > today);
+    if (comps.some((c) => c.selected) && weeks.length) {
+      const prices = d.marketPrices || [];
+      const rowsW = weeks.map((ws) => ({ ws, m: weekMarket(prices, comps, house.id, ws) }));
+      const withData = rowsW.filter((r) => r.m).length;
+      const withPrice = rowsW.filter((r) => r.m && r.m.free).length;
+      status.push(h('details', { class: 'small mk-weeks' },
+        h('summary', { text: `Settimane controllate: ${withData} di ${weeks.length} · con almeno un prezzo: ${withPrice}` }),
+        h('ul', null, rowsW.map(({ ws, m }) => h('li', { text: !m ? `${fmtShort(ws)}: non ancora controllata`
+          : m.free ? `${fmtShort(ws)}: ${m.free} ${m.free === 1 ? 'libera' : 'libere'} su ${m.checked} · circa ${fmtEuro(Math.round(m.median / 7 / 100) * 100)} a notte`
+            : `${fmtShort(ws)}: nessuna libera su ${m.checked} (senza prezzo)` })))));
+    }
     jobsLine.replaceChildren(...status);
     if (!touched) picked = new Set(comps.filter((c) => c.selected).map((c) => c.listing_id));
     const searchBtn = h('button', { class: 'btn small', type: 'button', disabled: !ready || searching || busy === 'search', onClick: async () => {

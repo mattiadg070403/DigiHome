@@ -129,10 +129,16 @@ export function listingIdFromUrl(text) {
 }
 
 const listingIdFrom = (x) => {
+  // Gli annunci nuovi di Airbnb hanno numeri lunghissimi: se arrivano come numero (non testo) perdono le ultime cifre,
+  // quindi in quel caso vale il numero scritto nel link dell'annuncio.
+  const fromUrl = () => {
+    const m = /\/rooms\/(?:plus\/)?(\d+)/.exec(String(x.url || x.roomUrl || ''));
+    return m ? m[1].slice(0, 30) : null;
+  };
+  if (typeof x.id === 'number' && !Number.isSafeInteger(x.id)) return fromUrl();
   const id = String(x.id ?? '').replace(/\D/g, '');
   if (id) return id.slice(0, 30);
-  const m = /\/rooms\/(\d+)/.exec(String(x.url || ''));
-  return m ? m[1].slice(0, 30) : null;
+  return fromUrl();
 };
 
 /** Dotazioni dell'annuncio → nostre chiavi (solo quelle presenti). */
@@ -178,6 +184,10 @@ export function readListing(x) {
  * pulizie comprese) e pulizie a parte. Se manca il prezzo, la casa non è prenotabile in quelle date.
  */
 export function readPrice(price) {
+  if (typeof price === 'string' || typeof price === 'number') {
+    const c = moneyToCents(price);
+    return { available: c !== null && c > 0, total_cents: c, cleaning_cents: null };
+  }
   if (!price || typeof price !== 'object') return { available: false, total_cents: null, cleaning_cents: null };
   const bd = price.breakDown && typeof price.breakDown === 'object' ? price.breakDown : {};
   const val = (o) => (o && typeof o === 'object' ? moneyToCents(o.price ?? o.amount) : moneyToCents(o));
@@ -191,7 +201,14 @@ export function readPrice(price) {
     if (v && /clean|pulizi/i.test(String(v.description || ''))) cleaning = val(v);
   }
   const base = val(bd.basePrice);
-  const host = total !== null ? Math.max(0, total - service) : base !== null ? base + (cleaning || 0) : moneyToCents(price.amount);
+  // Senza il dettaglio: il prezzo scontato, poi quello mostrato, poi la scritta ("€1,234 for 7 nights").
+  const shown = [price.discountedPrice, price.price, price.amount, price.total, price.originalPrice]
+    .map((v) => val(v)).find((c) => c !== null && c > 0);
+  let fromLabel = shown ?? moneyToCents((/[€$£]\s?[\d.,]+|[\d.,]+\s?€/.exec(String(price.label || '')) || [])[0]);
+  // Se la scritta dice "a notte" (e non "per 7 notti" o "totale") il numero è per una notte: la richiesta è sempre di 7 notti.
+  const words = `${price.qualifier || ''} ${price.label || ''}`;
+  if (fromLabel && /\b(night|notte)\b/i.test(words) && !/\d+\s*(nights|notti)|total/i.test(words)) fromLabel *= 7;
+  const host = total !== null ? Math.max(0, total - service) : base !== null ? base + (cleaning || 0) : fromLabel;
   return { available: host !== null && host > 0, total_cents: host, cleaning_cents: cleaning };
 }
 

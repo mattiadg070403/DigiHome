@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { freshDb, addUser } from './d1.js';
 import { runOp } from '../src/ops.js';
 import { readState } from '../src/state.js';
-import { marketTick, requestRefresh, startDiscovery } from '../src/market.js';
+import { marketTick, requestRefresh, savePrices, startDiscovery } from '../src/market.js';
 import { amenityKeys, amenityReport, checkMarketSettings, listingIdFromUrl, marketAdvice, moneyToCents, parseCoords, readListing, readPrice, similarity, weekMarket } from '../public/shared/market.js';
 
 const ENV = { APIFY_TOKEN: 'apify_api_test_token_0000000000' };
@@ -16,6 +16,14 @@ test('lettura dei risultati: importi, prezzo per l’ospite, pulizie, dotazioni,
   const p = readPrice({ breakDown: { basePrice: { price: '€1,400' }, cleaningFee: { description: 'Cleaning fee', price: '€60' }, serviceFee: { price: '€0' }, totalBeforeTaxes: { price: '€1,460' } } });
   assert.deepEqual(p, { available: true, total_cents: 146000, cleaning_cents: 6000 });
   assert.equal(readPrice(null).available, false);
+  // Altre forme del prezzo (senza dettaglio): scontato, mostrato, scritta; "a notte" → × 7 (la richiesta è di 7 notti).
+  assert.equal(readPrice({ label: '€2,345 for 7 nights', qualifier: 'for 7 nights', price: '€2,345' }).total_cents, 234500);
+  assert.equal(readPrice({ discountedPrice: '€1,900', originalPrice: '€2,100' }).total_cents, 190000);
+  assert.equal(readPrice({ label: '€300 night' }).total_cents, 210000);
+  assert.equal(readPrice('€1.750').total_cents, 175000);
+  assert.equal(readPrice({}).available, false);
+  // Numero dell'annuncio lunghissimo arrivato come numero: vale quello del link.
+  assert.equal(readListing({ id: 1234567890123456789, url: 'https://www.airbnb.com/rooms/1234567890123456789?check_in=2027-08-07' }).listing_id, '1234567890123456789');
   assert.deepEqual(amenityKeys([{ values: [{ title: 'Air conditioning', available: true }, { title: 'Pool table', available: true }, { title: 'Sea view', available: true }, { title: 'Wifi', available: false }] }]), ['aria_condizionata', 'vista_mare']);
   const l = readListing({ id: '123', title: 'Casa', personCapacity: 6, subDescription: { items: ['6 guests', '3 bedrooms'] }, coordinates: { latitude: 40.05, longitude: 17.99 },
     rating: { guestSatisfaction: 4.8, reviewsCount: 40 }, host: { name: 'Nome Persona' }, amenities: [] });
@@ -216,4 +224,18 @@ test('coda del mercato: un lavoro sparito su Apify non la blocca; due giri insie
   assert.equal(starts, started.length);
   assert.ok(starts >= 1, 'il lavoro in coda è partito');
   assert.ok(rows.every((r) => !String(r.run_id || '').startsWith('run-j')), 'i lavori spariti lasciano il posto (ripartono o falliscono)');
+});
+
+test('prezzi: se Apify risponde in una forma che non si legge, resta una nota per capire cosa è arrivato', async () => {
+  const db = freshDb();
+  db.sqlite.prepare("INSERT INTO market_comps (id, house_id, listing_id, url, selected, source, found_at) VALUES ('faro-blu:777', 'faro-blu', '777', 'https://www.airbnb.it/rooms/777', 1, 'manuale', ?)").run(new Date().toISOString());
+  const job = { house_id: 'faro-blu', week_start: '2027-08-07' };
+  const weird = await savePrices(db, job, [{ id: '777', price: { strana: { valore: 'boh' } } }]);
+  assert.equal(weird.n, 1);
+  assert.match(weird.note, /non letto \(campi: strana\)/);
+  const none = await savePrices(db, job, [{ id: '888', price: { price: '€1,000' } }]);
+  assert.match(none.note, /nessuno corrisponde/);
+  const ok = await savePrices(db, job, [{ id: '777', price: { price: '€1,000', qualifier: 'for 7 nights' } }]);
+  assert.equal(ok.note, null);
+  assert.equal(db.sqlite.prepare("SELECT week_cents FROM market_prices WHERE listing_id = '777'").get().week_cents, 100000);
 });

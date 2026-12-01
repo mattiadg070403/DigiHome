@@ -189,7 +189,8 @@ export function renderQuote(ctx) {
           staysBox].filter(Boolean));
       } else if (!sug) {
         suggestBox.replaceChildren(h('p', { class: 'muted', text: hist.count ? 'Lo storico non basta per un consiglio.'
-          : 'Nessun soggiorno nella stessa settimana degli anni passati e nessun dato delle case simili su Airbnb: scrivi tu il prezzo. Lo storico si riempie caricando le prenotazioni degli anni scorsi.' }));
+          : qm ? 'Nessun soggiorno nella stessa settimana degli anni passati, e le case simili su Airbnb risultano tutte non disponibili (senza prezzo) in queste settimane: scrivi tu il prezzo.'
+            : 'Nessun soggiorno nella stessa settimana degli anni passati e nessun dato delle case simili su Airbnb per queste settimane: scrivi tu il prezzo. Lo storico si riempie caricando le prenotazioni degli anni scorsi.' }));
       } else {
         suggestBox.replaceChildren(...[
           h('div', { class: 'quote-suggest' },

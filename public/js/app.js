@@ -304,6 +304,31 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('online', () => store.retry());
 window.addEventListener('pageshow', (e) => { if (e.persisted) store.load(); });
 setInterval(() => { if (document.visibilityState === 'visible') { tryAgainIfStuck(); store.load(); } }, REFRESH_MS);
+// Aperta senza connessione (es. iPad appena acceso, rete non ancora pronta): si riprova ogni 5 secondi, non ogni 30.
+setInterval(() => { if (store.status.state === 'offline-start' && document.visibilityState === 'visible') store.load(); }, 5000);
+
+// Service worker (public/sw.js): tiene sul dispositivo solo i file dell'app, mai i dati, così l'app si apre anche
+// quando la rete non risponde per un attimo (invece della pagina di errore di Safari "non trova il server").
+// La politica Trusted Types "app" (vedi CSP) ammette un solo indirizzo: /sw.js.
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator) || (location.protocol !== 'https:' && location.hostname !== 'localhost')) return;
+  let url = '/sw.js';
+  try {
+    if (window.trustedTypes && window.trustedTypes.createPolicy) {
+      url = window.trustedTypes.createPolicy('app', {
+        createScriptURL: (u) => { if (u === '/sw.js') return u; throw new TypeError('Indirizzo non ammesso'); },
+      }).createScriptURL('/sw.js');
+    }
+  } catch { /* politica non creabile: si prova con il testo semplice */ }
+  navigator.serviceWorker.register(url, { scope: '/' }).then(() => navigator.serviceWorker.ready).then((reg) => {
+    // File caricati prima che il service worker fosse attivo (prima apertura): gli si chiede di tenerli.
+    const urls = ['/', ...performance.getEntriesByType('resource').map((e) => e.name)]
+      .filter((u) => { try { const x = new URL(u, location.href); return x.origin === location.origin && !x.pathname.startsWith('/api/'); } catch { return false; } });
+    if (reg.active) reg.active.postMessage({ type: 'tieni-file', urls });
+  }).catch((e) => console.warn('Service worker non attivo', e && e.message));
+}
+if (document.readyState === 'complete') registerServiceWorker();
+else window.addEventListener('load', registerServiceWorker, { once: true });
 // Chiudere la pagina con modifiche non ancora inviate: il browser chiede conferma (restano comunque sul dispositivo).
 window.addEventListener('beforeunload', (e) => { if (store.pending && !leavingOnPurpose) { e.preventDefault(); e.returnValue = ''; } });
 // Ogni minuto: ridisegna se cambia il giorno o se un check-in supera le 24 ore dall'arrivo.

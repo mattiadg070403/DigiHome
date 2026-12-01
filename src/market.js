@@ -170,8 +170,11 @@ export async function marketTick(db, env, { fetchImpl = fetch, today = todayRome
       const r = await api.run(job.run_id);
       if (r.status === 'SUCCEEDED') {
         const items = await api.items(r.datasetId || job.dataset_id);
-        const n = job.kind === 'search' ? await saveSearch(db, job, items) : await savePrices(db, job, items);
-        await finish(db, job, 'done', null, n);
+        let n;
+        let note = null;
+        if (job.kind === 'search') n = await saveSearch(db, job, items);
+        else ({ n, note } = await savePrices(db, job, items));
+        await finish(db, job, 'done', note, n);
         out.done += 1;
       } else if (['FAILED', 'ABORTED', 'TIMED-OUT', 'TIMING-OUT', 'ABORTING'].includes(r.status)) {
         await retryOrFail(db, job, `Apify: lavoro ${r.status.toLowerCase()}`);
@@ -304,10 +307,17 @@ export async function savePrices(db, job, items) {
   const at = nowIso();
   const stmts = [];
   let n = 0;
+  let priced = 0;
+  let sample = null; // forma del prezzo arrivato (solo i nomi dei campi), per capire se non si riesce a leggerlo
   for (const it of items) {
     const l = readListing(it);
     if (!l || !chosen.has(l.listing_id) || (it && it.error)) continue;
     n += 1;
+    if (l.available) priced += 1;
+    else if (!sample && it.price !== null && it.price !== undefined) {
+      const p = it.price;
+      sample = typeof p === 'object' ? Object.keys(p).slice(0, 12).join(', ') + (p.breakDown && typeof p.breakDown === 'object' ? ` · breakDown: ${Object.keys(p.breakDown).slice(0, 12).join(', ')}` : '') : typeof p;
+    }
     stmts.push(db.prepare(`INSERT INTO market_prices (house_id, listing_id, week_start, status, week_cents, cleaning_cents, checked_at, rev)
         VALUES (?, ?, ?, ?, ?, ?, ?, ${REV_NEXT})
         ON CONFLICT (house_id, listing_id, week_start) DO UPDATE SET status = excluded.status, week_cents = excluded.week_cents,
@@ -323,7 +333,11 @@ export async function savePrices(db, job, items) {
       l.rating, l.reviews, at, job.house_id, l.listing_id));
   }
   if (stmts.length) await db.batch([...stmts, db.prepare("UPDATE meta SET value = value + 1 WHERE key = 'rev'")]);
-  return n;
+  // Nota per l'app (senza dati personali): Apify ha risposto ma qualcosa non torna.
+  let note = null;
+  if (items.length && !n) note = `Apify ha restituito ${items.length} annunci ma nessuno corrisponde alle case scelte`;
+  else if (n && !priced && sample) note = `Prezzo arrivato ma non letto (campi: ${sample})`.slice(0, 300);
+  return { n, priced, note };
 }
 
 /* ------------------------------ Scelta delle case simili ------------------------------ */

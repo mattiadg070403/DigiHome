@@ -740,6 +740,8 @@ hr.soft { border: 0; border-top: 1px solid var(--line-soft); margin: 2px 0; widt
 
 /* Mercato (Apify) */
 .mk-amen { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 14px; }
+.mk-weeks ul { margin: 6px 0 0; padding-left: 18px; columns: 2 220px; }
+.mk-weeks li { break-inside: avoid; }
 .mk-comp-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
 .mk-comps { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .mk-comp { display: flex; align-items: flex-start; gap: 12px; padding: 10px 14px; cursor: pointer; }

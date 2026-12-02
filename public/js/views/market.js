@@ -259,7 +259,7 @@ export function marketCard(ctx, house) {
   const last = (d.marketPrices || []).filter((p) => p.house_id === house.id).reduce((m, p) => (p.checked_at > m ? p.checked_at : m), '');
   return h('section', { class: 'card card-pad stack' },
     h('div', { class: 'section-head acc-card-head' }, h('h2', { text: 'Mercato' }), open),
-    h('p', { class: 'muted small', text: `Confronto con ${rep.n} case simili su Airbnb${last ? ` · aggiornato il ${when(last)}` : ' · prezzi in arrivo'}. I prezzi delle case simili sono quelli che paga l'ospite per 7 notti (pulizie comprese), da confrontare con il tuo prezzo Airbnb.` }),
+    h('p', { class: 'muted small', text: `Confronto con ${rep.n} case simili su Airbnb${last ? ` · aggiornato il ${when(last)}` : ' · prezzi in arrivo'}. Nella riga «Mercato Airbnb» di ogni settimana: quanto paga l'ospite per le case simili (pulizie comprese), a notte e a settimana, da confrontare con il tuo prezzo Airbnb (non con il diretto né con Booking).` }),
     rep.tips.length ? h('ul', { class: 'quote-why mk-tips' }, rep.tips.map((t) => h('li', { class: t.kind === 'forza' ? 'ok-text' : t.kind === 'manca' ? 'warn-text' : null, text: t.text }))) : null,
     h('details', { class: 'quote-hist' }, h('summary', { text: 'Dotazioni a confronto' }),
       h('div', { class: 'mk-amen-table' }, rep.rows.map((r) => h('div', { class: 'mk-amen-row' },

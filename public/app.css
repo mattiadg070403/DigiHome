@@ -334,7 +334,9 @@ details[open] > summary.group-title::before { content: "▾ "; }
 .rp-box:focus-within { background: #FBFAF7; box-shadow: inset 0 0 0 2px var(--ink); border-radius: 12px; }
 .rp-box .input[aria-invalid="true"] { color: var(--bad); }
 .rp-cal { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px 12px; }
-.rp-nav { display: flex; align-items: center; justify-content: space-between; }
+.rp-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.rp-jump { flex: 0 1 auto; width: auto; min-width: 0; max-width: 220px; min-height: 40px; padding: 6px 30px 6px 12px; font-size: 16px; font-weight: 700; text-align: center; }
+.rp-cal > .rp-legend { justify-content: center; margin-top: 6px; }
 .rp-legend { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .rp-key { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
 .rp-key.occ { background: repeating-linear-gradient(135deg, #D9D3C8 0 3px, #EEEAE2 3px 6px); }
@@ -346,8 +348,14 @@ details[open] > summary.group-title::before { content: "▾ "; }
   aspect-ratio: 1 / 1; min-height: 40px; border: 0; background: transparent; padding: 0; cursor: pointer; position: relative;
   display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 550; color: var(--ink);
 }
-.rp-day span { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; border-radius: 999px; position: relative; z-index: 1; }
-.rp-day:not(:disabled):hover span { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.rp-day span { position: absolute; inset: 2px; display: flex; align-items: center; justify-content: center; border-radius: 999px; z-index: 1; }
+@media (pointer: coarse) {
+  .rp-day span { inset: auto; top: 50%; left: 50%; width: min(calc(100% - 4px), 42px); height: auto; aspect-ratio: 1 / 1; transform: translate(-50%, -50%); }
+}
+/* Safari (iPad/iPhone): il cerchio del giorno non usa height:100% (con aspect-ratio sui pulsanti a volte resta schiacciato),
+   e sui touch le celle hanno un'altezza fissa comoda per il dito. */
+@media (pointer: coarse) { .rp-day { aspect-ratio: auto; height: 46px; min-height: 46px; } }
+@media (hover: hover) { .rp-day:not(:disabled):hover span { box-shadow: inset 0 0 0 1.5px var(--ink); } } /* su iPad il cerchio del tocco restava attaccato */
 .rp-day.past { color: #A9A59C; }
 .rp-day.today span { text-decoration: underline; text-underline-offset: 3px; }
 .rp-day.occ, .rp-day:disabled { color: #B9B5AC; cursor: not-allowed; }
@@ -356,7 +364,7 @@ details[open] > summary.group-title::before { content: "▾ "; }
 .rp-day.sel span { background: var(--house); color: #fff; text-decoration: none; }
 .rp-day.start.has-range { background: linear-gradient(90deg, transparent 50%, var(--house-soft) 50%); }
 .rp-day.end.has-range { background: linear-gradient(90deg, var(--house-soft) 50%, transparent 50%); }
-@media (max-width: 700px) { .rp-months { grid-template-columns: minmax(0, 1fr); } .rp-second { display: none; } }
+@media (max-width: 700px) { .rp-months { grid-template-columns: minmax(0, 1fr); } .rp-second { display: none; } .rp-months > .rp-month > .rp-title { display: none; } }
 
 /* Orario e scelte rapide */
 .time-field { display: flex; flex-direction: column; gap: 8px; }
@@ -489,6 +497,7 @@ dialog.reader { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100d
 @container (max-width: 600px) {
   .rp-months { grid-template-columns: minmax(0, 1fr); }
   .rp-second { display: none; }
+  .rp-months > .rp-month > .rp-title { display: none; } /* un mese solo: il nome è già nella scelta del mese */
 }
 
 /* Contatore della luce */

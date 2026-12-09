@@ -7,6 +7,25 @@ import { nextBlocked, rangeFree } from '../shared/booking.js';
 
 const DOW = ['lun', 'mar', 'mer', 'gio', 'ven', 'sab', 'dom'];
 
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const addMonths = (ym, delta) => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7); };
+
+/**
+ * Scelta veloce del mese (es. da dicembre ad agosto con un tocco, invece di 8 frecce): da 12 mesi prima
+ * a 24 mesi dopo il mese di oggi, più il mese mostrato se è fuori da quell'intervallo.
+ */
+function monthJump(shown, today, onPick) {
+  const base = (today || new Date().toISOString().slice(0, 10)).slice(0, 7);
+  const list = [];
+  for (let i = -12; i <= 24; i++) list.push(addMonths(base, i));
+  if (!list.includes(shown)) { list.push(shown); list.sort(); }
+  return h('select', { class: 'input rp-jump', attrs: { 'aria-label': 'Vai al mese' }, onChange: (e) => onPick(e.target.value) },
+    list.map((ym) => {
+      const [y, m] = ym.split('-').map(Number);
+      return h('option', { value: ym, selected: ym === shown, text: `${cap(monthName(m))} ${y}` });
+    }));
+}
+
 /** Campo di testo con maschera (date gg/mm/aaaa o orari hh:mm). */
 function maskedInput({ mask, placeholder, value, label, onValue, onComplete, maxLength }) {
   const input = h('input', {
@@ -157,9 +176,10 @@ export function dateRangeField(opts) {
     cal.replaceChildren(
       h('div', { class: 'rp-nav' },
         h('button', { class: 'btn ghost icon-only', type: 'button', attrs: { 'aria-label': 'Mese precedente' }, onClick: () => shift(-1) }, icon('back')),
-        h('div', { class: 'rp-legend' }, h('span', { class: 'rp-key occ' }), 'occupato'),
+        monthJump(shown, opts.today, (ym) => { shown = ym; drawCalendar(); }),
         h('button', { class: 'btn ghost icon-only', type: 'button', attrs: { 'aria-label': 'Mese successivo' }, onClick: () => shift(1) }, icon('chevron'))),
       h('div', { class: 'rp-months' }, month(shown), h('div', { class: 'rp-second' }, month(second))),
+      h('div', { class: 'rp-legend' }, h('span', { class: 'rp-key occ' }), 'occupato'),
       ...(ci || co ? [h('button', { class: 'btn ghost small', type: 'button', text: 'Cancella le date',
         onClick: () => { ci = null; co = null; shown = opts.today.slice(0, 7); update(true); } })] : []));
   }

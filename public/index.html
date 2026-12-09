@@ -11,7 +11,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="DigiHome">
   <title>DigiHome</title>
-  <link rel="manifest" href="/manifest.webmanifest">
+  <!-- use-credentials: il file dell'app si legge con l'accesso di Cloudflare (senza, Chrome su Android non trova le icone e mette una lettera grigia) -->
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="icon" href="/icons/icon-192.png" type="image/png" sizes="192x192">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="stylesheet" href="/app.css">

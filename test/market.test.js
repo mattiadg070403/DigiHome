@@ -239,3 +239,12 @@ test('prezzi: se Apify risponde in una forma che non si legge, resta una nota pe
   assert.equal(ok.note, null);
   assert.equal(db.sqlite.prepare("SELECT week_cents FROM market_prices WHERE listing_id = '777'").get().week_cents, 100000);
 });
+
+test('aggiornamento settimanale automatico dei prezzi: solo nella definitiva (la prova non spende il credito di Apify)', async () => {
+  for (const [env, expected] of [[{ ...ENV, APP_ENV: 'prova' }, 0], [{ ...ENV, APP_ENV: 'produzione' }, 1]]) {
+    const db = freshDb();
+    db.sqlite.prepare("INSERT INTO market_comps (id, house_id, listing_id, url, selected, source, found_at) VALUES ('faro-blu:1', 'faro-blu', '1', 'https://www.airbnb.it/rooms/1', 1, 'manuale', ?)").run(new Date().toISOString());
+    const out = await marketTick(db, env, { fetchImpl: async () => new Response(JSON.stringify({ data: { id: 'r1', defaultDatasetId: 'd1' } })), today: '2027-01-10', maxStart: 0 });
+    assert.equal(out.queued > 0 ? 1 : 0, expected, `ambiente ${env.APP_ENV}`);
+  }
+});

@@ -152,7 +152,7 @@ async function enqueuePrices(db, house, today, { skip = new Set() } = {}) {
  * A ogni giro: controlla i lavori in corso (e ne legge i risultati), mette in coda l'aggiornamento settimanale,
  * avvia i lavori in coda (al massimo 3 insieme). Restituisce un riassunto.
  */
-export async function marketTick(db, env, { fetchImpl = fetch, today = todayRome(), maxPoll = 8, maxStart = 3 } = {}) {
+export async function marketTick(db, env, { fetchImpl = fetch, today = todayRome(), maxPoll = 8, maxStart = 3, autoInProva = false } = {}) {
   if (!apifyReady(env)) return { skipped: true };
   const api = apifyClient(env, fetchImpl);
   const out = { polled: 0, done: 0, failed: 0, started: 0, queued: 0 };
@@ -193,8 +193,11 @@ export async function marketTick(db, env, { fetchImpl = fetch, today = todayRome
       // Altrimenti rete o Apify momentaneamente giù: si riprova al prossimo giro.
     }
   }
-  // 2. Aggiornamento settimanale automatico (case con almeno una casa simile scelta)
-  const houses = (await db.prepare(`SELECT h.* FROM houses h WHERE EXISTS (SELECT 1 FROM market_comps c WHERE c.house_id = h.id AND c.selected = 1)`).all()).results || [];
+  // 2. Aggiornamento settimanale automatico (case con almeno una casa simile scelta): SOLO nella definitiva.
+  //    La prova non spende da sola il credito di Apify (stesso account: prima i due ambienti pagavano due volte).
+  const houses = env.APP_ENV === 'produzione' || autoInProva
+    ? (await db.prepare(`SELECT h.* FROM houses h WHERE EXISTS (SELECT 1 FROM market_comps c WHERE c.house_id = h.id AND c.selected = 1)`).all()).results || []
+    : [];
   for (const h of houses) {
     const last = await db.prepare("SELECT MAX(created_at) AS t FROM market_jobs WHERE house_id = ? AND kind = 'prices'").bind(h.id).first();
     if (!last.t || Date.now() - Date.parse(last.t) > 7 * 86400000) out.queued += await enqueuePrices(db, h, today);

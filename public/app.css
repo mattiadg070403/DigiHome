@@ -768,3 +768,10 @@ hr.soft { border: 0; border-top: 1px solid var(--line-soft); margin: 2px 0; widt
 .quote-market { padding: 10px 12px; border-radius: 10px; background: var(--card-soft); border: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 4px; }
 .mk-add .btn-row > .input { flex: 1 1 260px; }
 .mk-comp-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+
+/* Guide per gli ospiti (Impostazioni) */
+.guide-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.guide-row .row-title::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 999px; background: var(--house); margin-right: 8px; }
+.guide-link { color: var(--ink-2); overflow-wrap: anywhere; }
+.guide-row .row-main { flex: 1 1 240px; min-width: 0; }
+.guide-actions { flex: 0 0 auto; }

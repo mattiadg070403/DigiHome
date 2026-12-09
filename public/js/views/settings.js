@@ -19,6 +19,32 @@ import { clearDraft } from '../drafts.js';
 
 const IMPORT_VISIBLE = false;
 
+// Guide digitali per gli ospiti (pagine pubbliche, online dal 25/11/2026): a portata di mano da Impostazioni (Mattia, 09/12).
+const GUIDE_LINKS = {
+  'faro-blu': 'https://guidaospiti.faroblugallipoli.it',
+  'isola-bella': 'https://guidaospiti.isolabellagallipoli.it',
+};
+
+function guidesSection(ctx) {
+  const houses = ctx.store.data.houses.filter((x) => GUIDE_LINKS[x.id]);
+  if (!houses.length) return null;
+  const copy = async (url, name) => {
+    try { await navigator.clipboard.writeText(url); ctx.toast(`Link della guida di ${name} copiato`); } catch { ctx.toast('Non riesco a copiare: tieni premuto sul link', { bad: true }); }
+  };
+  return h('section', { class: 'card card-pad stack section' },
+    h('h2', { text: 'Guide per gli ospiti' }),
+    h('div', { class: 'rows guide-rows' }, houses.map((x) => {
+      const url = GUIDE_LINKS[x.id];
+      return h('div', { class: 'row guide-row', vars: houseVars(x) },
+        h('span', { class: 'row-main' },
+          h('span', { class: 'row-title', text: x.name }),
+          h('a', { class: 'small guide-link', href: url, target: '_blank', rel: 'noopener noreferrer', text: url.replace(/^https:\/\//, '') })),
+        h('div', { class: 'btn-row guide-actions' },
+          h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener noreferrer', text: 'Apri' }),
+          h('button', { class: 'btn small', type: 'button', text: 'Copia il link', onClick: () => copy(url, x.name) })));
+    })));
+}
+
 export function renderSettings(ctx) {
   const { store } = ctx;
   const d = store.data;
@@ -41,6 +67,7 @@ export function renderSettings(ctx) {
           h('dt', { text: 'Ambiente' }), h('dd', { text: store.info.demo ? 'Prova, con dati inventati' : store.info.env === 'produzione' ? 'Definitiva (dati veri)' : store.info.env || '—' })),
         admin && store.info.demo ? demoBlock(ctx) : null,
         admin ? exportBlock(ctx) : null)),
+    guidesSection(ctx),
     // Importazione da Excel: pronta ma nascosta finché Mattia non decide come farla (14/11).
     admin && IMPORT_VISIBLE ? h('section', { class: 'card card-pad stack section' }, h('h2', { text: 'Importa prenotazioni passate' }), importBlock(ctx)) : null,
     admin ? housesSection(ctx) : null,

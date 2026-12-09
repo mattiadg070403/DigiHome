@@ -26,7 +26,8 @@ export const AMENITIES = {
 };
 
 // guests: posti (ospiti) della casa per il confronto; vuoto = il massimo di ospiti della casa. Criterio importante (Mattia, 23/11).
-export const DEFAULT_MARKET = { lat: null, lon: null, radius_km: 3, guests: null, bedrooms: null, amenities: [], query: 'Gallipoli, Puglia, Italy' };
+// auto_refresh: prezzi aggiornati da soli ogni settimana (sì per Faro Blu; Isola Bella solo a mano, Mattia 09/12, credito di Apify).
+export const DEFAULT_MARKET = { lat: null, lon: null, radius_km: 3, guests: null, bedrooms: null, amenities: [], query: 'Gallipoli, Puglia, Italy', auto_refresh: true };
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
@@ -86,6 +87,7 @@ export function checkMarketSettings(input) {
   const q = String(input.query ?? DEFAULT_MARKET.query).replace(/\s+/g, ' ').trim();
   if (!q || q.length > 80 || /[<>{}]/.test(q)) return bad('Luogo della ricerca non valido', 'query');
   v.query = q;
+  v.auto_refresh = !(input.auto_refresh === false || input.auto_refresh === 0);
   return { ok: true, value: v };
 }
 

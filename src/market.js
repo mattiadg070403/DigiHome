@@ -196,7 +196,8 @@ export async function marketTick(db, env, { fetchImpl = fetch, today = todayRome
   // 2. Aggiornamento settimanale automatico (case con almeno una casa simile scelta): SOLO nella definitiva.
   //    La prova non spende da sola il credito di Apify (stesso account: prima i due ambienti pagavano due volte).
   const houses = env.APP_ENV === 'produzione' || autoInProva
-    ? (await db.prepare(`SELECT h.* FROM houses h WHERE EXISTS (SELECT 1 FROM market_comps c WHERE c.house_id = h.id AND c.selected = 1)`).all()).results || []
+    ? ((await db.prepare(`SELECT h.* FROM houses h WHERE EXISTS (SELECT 1 FROM market_comps c WHERE c.house_id = h.id AND c.selected = 1)`).all()).results || [])
+      .filter((h) => marketSettings(h).auto_refresh) // case con l'aggiornamento solo a mano (es. Isola Bella): niente giro automatico
     : [];
   for (const h of houses) {
     const last = await db.prepare("SELECT MAX(created_at) AS t FROM market_jobs WHERE house_id = ? AND kind = 'prices'").bind(h.id).first();

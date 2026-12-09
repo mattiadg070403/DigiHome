@@ -2,7 +2,7 @@
 // e pezzi riusati dal listino e dal preventivo. La chiave di Apify non arriva mai qui: l'app sa solo se c'è.
 
 import { h, icon } from '../dom.js';
-import { field, openDialog, setFieldError } from '../ui.js';
+import { field, openDialog, setFieldError, switchRow } from '../ui.js';
 import { fmtEuro } from '../../shared/money.js';
 import { AMENITIES, MAX_SELECTED, amenityReport, checkMarketSettings, listingIdFromUrl, marketSettings, parseCoords, weekMarket } from '../../shared/market.js';
 import { pricingSettings, seasonWeeks, seasonYear } from '../../shared/pricing.js';
@@ -20,7 +20,7 @@ export function marketSummary(ctx, house) {
   const n = (d.marketComps || []).filter((c) => c.house_id === house.id && c.selected).length;
   if (!n) return { text: 'Case simili da cercare', tone: 'warn' };
   const last = (d.marketPrices || []).filter((p) => p.house_id === house.id).reduce((m, p) => (p.checked_at > m ? p.checked_at : m), '');
-  return { text: `${n} case simili · prezzi aggiornati ${last ? `il ${when(last)}` : 'a breve'}`, tone: 'ok' };
+  return { text: `${n} case simili · prezzi aggiornati ${last ? `il ${when(last)}` : 'a breve'}${s.auto_refresh ? '' : ' · aggiornamento solo a mano'}`, tone: 'ok' };
 }
 
 /** Finestra "Mercato" di una casa. */
@@ -32,6 +32,7 @@ export function marketSettingsDialog(ctx, house) {
   const guests = h('input', { class: 'input', inputmode: 'numeric', value: cur.guests === null ? '' : String(cur.guests), placeholder: String(house.max_guests) });
   const bedrooms = h('input', { class: 'input', inputmode: 'numeric', value: cur.bedrooms === null ? '' : String(cur.bedrooms), placeholder: '–' });
   const query = h('input', { class: 'input', value: cur.query });
+  let autoRefresh = cur.auto_refresh;
   const mine = new Set(cur.amenities);
   const amenBox = h('div', { class: 'mk-amen' }, Object.entries(AMENITIES).map(([k, a]) => h('label', { class: 'pl-check' },
     h('input', { type: 'checkbox', checked: mine.has(k), onChange: (e) => { if (e.target.checked) mine.add(k); else mine.delete(k); } }), h('span', { text: a.label }))));
@@ -76,6 +77,8 @@ export function marketSettingsDialog(ctx, house) {
         field('Camere da letto', bedrooms, { hint: 'Per trovare case della stessa grandezza' }),
         field('Dove cercare su Airbnb', query, { full: true })),
       h('div', { class: 'field' }, h('div', { class: 'label', text: 'Dotazioni della casa (per il confronto)' }), amenBox),
+      switchRow('Aggiorna i prezzi da solo ogni settimana', { checked: autoRefresh, onChange: (c) => { autoRefresh = c; },
+        hint: 'Spento: i prezzi si aggiornano solo quando premi «Aggiorna i prezzi adesso». Ogni aggiornamento costa circa 0,90 $ di credito di Apify (5 $ gratuiti al mese).' }),
       h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', type: 'button', text: 'Salva', onClick: () => save() })),
       h('h3', { text: 'Case simili' }),
       addBox,
@@ -90,7 +93,7 @@ export function marketSettingsDialog(ctx, house) {
     const c = coords.value.trim() ? parseCoords(coords.value) : { lat: null, lon: null };
     if (!c) { setFieldError(coords, 'Scrivi le coordinate come le copia Google Maps'); dlg.setBanner('Controlla la posizione.'); return false; }
     const input = { lat: c.lat, lon: c.lon, radius_km: Number(radius.value.replace(',', '.')), guests: guests.value.trim() === '' ? null : Number(guests.value), bedrooms: bedrooms.value.trim() === '' ? null : Number(bedrooms.value),
-      amenities: [...mine], query: query.value };
+      amenities: [...mine], query: query.value, auto_refresh: autoRefresh };
     const r = checkMarketSettings(input);
     if (!r.ok) { dlg.setBanner(r.error); return false; }
     const h0 = store.data.houses.find((x) => x.id === house.id) || house;
@@ -132,7 +135,7 @@ export function marketSettingsDialog(ctx, house) {
       const doneN = batch.length - pricePending.length;
       status.push(h('div', { class: 'banner ok small', text: `Aggiornamento dei prezzi partito: ${doneN} di ${batch.length} ${batch.length === 1 ? 'settimana pronta' : 'settimane pronte'}. Non serve premere di nuovo: continua da solo anche se chiudi l’app (con la finestra aperta va più veloce; chiusa, fino a qualche ora).` }));
     }
-    if (!pricePending.length && lastPrice) status.push(h('p', { class: 'muted small', text: `Prezzi aggiornati il ${when(lastPrice)}. Si aggiornano da soli una volta a settimana.` }));
+    if (!pricePending.length && lastPrice) status.push(h('p', { class: 'muted small', text: `Prezzi aggiornati il ${when(lastPrice)}. ${marketSettings(store.data.houses.find((x) => x.id === house.id) || house).auto_refresh ? 'Si aggiornano da soli una volta a settimana.' : 'Si aggiornano solo quando premi «Aggiorna i prezzi adesso».'}` }));
     if (lastErr && !searching && !pricePending.length) status.push(h('p', { class: 'small warn-text', text: `Ultimo errore: ${lastErr.error}` }));
     // Nota dell'ultimo controllo dei prezzi (es. prezzo arrivato in una forma che non si riesce a leggere).
     const lastPriceJob = jobs.find((j) => j.kind === 'prices' && j.status === 'done');

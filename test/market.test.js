@@ -248,3 +248,18 @@ test('aggiornamento settimanale automatico dei prezzi: solo nella definitiva (la
     assert.equal(out.queued > 0 ? 1 : 0, expected, `ambiente ${env.APP_ENV}`);
   }
 });
+
+test('aggiornamento automatico per casa: Faro Blu sì, Isola Bella solo a mano (migrazione 0023)', async () => {
+  const db = freshDb();
+  const ib = db.sqlite.prepare("SELECT market_settings FROM houses WHERE id = 'isola-bella'").get();
+  assert.equal(JSON.parse(ib.market_settings).auto_refresh, false);
+  for (const hz of ['faro-blu', 'isola-bella']) {
+    db.sqlite.prepare("INSERT INTO market_comps (id, house_id, listing_id, url, selected, source, found_at) VALUES (?, ?, '1', 'https://www.airbnb.it/rooms/1', 1, 'manuale', ?)").run(`${hz}:1`, hz, new Date().toISOString());
+  }
+  await marketTick(db, { ...ENV, APP_ENV: 'produzione' }, { today: '2027-01-10', maxStart: 0 });
+  const houses = db.sqlite.prepare("SELECT DISTINCT house_id FROM market_jobs WHERE kind = 'prices'").all().map((r) => r.house_id);
+  assert.deepEqual(houses, ['faro-blu']);
+  // A mano Isola Bella si aggiorna lo stesso.
+  assert.equal(checkMarketSettings({ auto_refresh: false }).value.auto_refresh, false);
+  assert.equal(checkMarketSettings({}).value.auto_refresh, true);
+});

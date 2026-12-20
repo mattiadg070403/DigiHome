@@ -775,3 +775,7 @@ hr.soft { border: 0; border-top: 1px solid var(--line-soft); margin: 2px 0; widt
 .guide-link { color: var(--ink-2); overflow-wrap: anywhere; }
 .guide-row .row-main { flex: 1 1 240px; min-width: 0; }
 .guide-actions { flex: 0 0 auto; }
+
+/* Messaggio per l'ospite (scheda prenotazione) */
+.welcome-text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--field, #FBF9F5); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 15px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
+

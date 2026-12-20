@@ -17,13 +17,12 @@ import { accountingSettings, channelRule, effectiveBp } from '../../shared/accou
 import { alloggiatiSettingsDialog, alloggiatiSummary } from './questura.js';
 import { clearDraft } from '../drafts.js';
 
+import { HOUSE_INFO } from '../../shared/welcome.js';
+
 const IMPORT_VISIBLE = false;
 
 // Guide digitali per gli ospiti (pagine pubbliche, online dal 25/11/2026): a portata di mano da Impostazioni (Mattia, 09/12).
-const GUIDE_LINKS = {
-  'faro-blu': 'https://guidaospiti.faroblugallipoli.it',
-  'isola-bella': 'https://guidaospiti.isolabellagallipoli.it',
-};
+const GUIDE_LINKS = Object.fromEntries(Object.entries(HOUSE_INFO).map(([id, x]) => [id, x.guide]));
 
 function guidesSection(ctx) {
   const houses = ctx.store.data.houses.filter((x) => GUIDE_LINKS[x.id]);

@@ -10,7 +10,8 @@ import {
   extraLabel, extrasTotal, enteredAfterStay } from '../../shared/booking.js';
 import { openBookingForm } from './form.js';
 import { runNextAction, patchSteps, cancelBooking, restoreBooking } from './actions.js';
-import { alertActions, waNumber } from './contact.js';
+import { alertActions, waLink, waNumber } from './contact.js';
+import { arrivalMessage } from '../../shared/welcome.js';
 import { contractPanel, contractOf, openContract } from './contract.js';
 import { meterSummary, openMeter } from './meter.js';
 import { fmtKwh } from '../../shared/meter.js';
@@ -74,6 +75,8 @@ export function renderDetail(ctx, id) {
   const reminders = b.stage === 'confermata' ? panel('Promemoria per l’arrivo',
     remindList(arrivalReminderItems(b, house, ctx.clock(b).extras))) : null;
   if (reminders) reminders.style.marginBottom = '18px';
+  const welcome = history ? null : welcomePanel(ctx, b, house);
+  if (welcome) welcome.style.marginBottom = '18px';
   if (alertBox) alertBox.style.marginBottom = '18px';
 
   const due = balanceDue(b);
@@ -113,7 +116,7 @@ export function renderDetail(ctx, id) {
 
   return h('div', { vars: houseVars(house) },
     h('div', { class: 'page-head' }, backLink(ctx, b), ctx.syncChip()),
-    head, next, alertBox, reminders,
+    head, next, alertBox, reminders, welcome,
     h('div', { class: 'grid-2' },
       panel('Soldi', h('div', { class: 'stack' }, kv(money), extrasBlock(ctx, b), receiptBlock(ctx, b, house))),
       // Contatti e dettagli insieme (giro di semplificazione 23/11): una scheda in meno.
@@ -128,6 +131,48 @@ export function renderDetail(ctx, id) {
           ? h('button', { class: 'btn', type: 'button', text: 'Ripristina prenotazione', onClick: () => restoreBooking(ctx, b) })
           : h('button', { class: 'btn danger', type: 'button', text: 'Cancella prenotazione', onClick: () => cancelBooking(ctx, b) }))),
     historyBlock(ctx, b));
+}
+
+/* ------------------------------- Messaggio prima dell'arrivo ------------------------------- */
+
+const autoLinkAsked = new Set(); // prenotazioni per cui il link del modulo è già stato chiesto (una volta sola)
+let welcomeLang = 'it';
+
+/**
+ * Messaggio per l'ospite prima dell'arrivo (testo deciso da Mattia il 20/12): indirizzo, check-in, link del modulo
+ * ospiti, cosa pagare all'arrivo, asciugamani, guida della casa. Il link del modulo si crea da solo se manca.
+ */
+function welcomePanel(ctx, b, house) {
+  const { store, ui } = ctx;
+  if (b.stage !== 'confermata' || ui.today > b.check_in) return null;
+  const base = (store.info.formBases || {})[b.house_id] || store.info.formBase;
+  const formUsable = Boolean(base) && !b.alloggiati_at && !b.guest_form_at;
+  const waiting = formUsable && !b.guest_form_token;
+  if (waiting && !autoLinkAsked.has(b.id)) {
+    autoLinkAsked.add(b.id);
+    // Dopo il disegno della pagina (la creazione aggiorna i dati e ridisegna).
+    setTimeout(() => { ctx.act('booking.guest_link', { id: b.id, action: 'create' }, { quiet: true }).catch(() => {}); }, 0);
+  }
+  const formLink = formUsable && b.guest_form_token ? `${base}/${b.guest_form_token}` : null;
+  const extras = ctx.clock(b).extras || [];
+  const box = h('div', { class: 'stack' });
+  const draw = () => {
+    const text = arrivalMessage({ b, house, extras, formLink, lang: welcomeLang });
+    const wa = waLink(b.phone, text);
+    box.replaceChildren(...[
+      segmented([{ value: 'it', label: 'Italiano' }, { value: 'en', label: 'English' }], welcomeLang, (v) => { welcomeLang = v; draw(); }, 'Lingua del messaggio'),
+      h('div', { class: 'welcome-text', text }),
+      waiting ? h('p', { class: 'hint', text: 'Sto preparando il link del modulo per gli ospiti: compare nel messaggio tra un attimo.' }) : null,
+      h('div', { class: 'btn-row' },
+        wa ? h('a', { class: 'btn small primary', href: wa, target: '_blank', rel: 'noopener noreferrer' }, icon('chat', { size: 16 }), 'Apri WhatsApp')
+          : h('button', { class: 'btn small', type: 'button', onClick: () => openBookingForm(ctx, { existing: b, focus: 'phone' }) }, 'Aggiungi il telefono per WhatsApp'),
+        h('button', { class: 'btn small', type: 'button', onClick: async () => {
+          try { await navigator.clipboard.writeText(text); ctx.toast('Messaggio copiato'); } catch { ctx.toast('Non riesco a copiare: tieni premuto sul testo', { bad: true }); }
+        } }, 'Copia')),
+    ].filter(Boolean));
+  };
+  draw();
+  return panel('Messaggio per l’ospite', box);
 }
 
 /* ------------------------------- Ricevuta del saldo ------------------------------- */

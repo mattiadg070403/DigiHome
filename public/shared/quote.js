@@ -3,8 +3,7 @@
 // Usato dall'app; le impostazioni (per casa) le controlla anche il server.
 
 import { addDays, daysBetween, isIsoDate, overlaps, weekday } from './dates.js';
-import { stayAccount } from './accounting.js';
-import { keepBp } from './pricing.js';
+import { DEFAULT_PRICING, directRatio } from './pricing.js';
 import { fmtEuro } from './money.js';
 import { euroEn } from './contract-en.js';
 import { touristTax } from './tax.js';
@@ -139,11 +138,11 @@ export function sameWeekBack(iso, k) {
  * Prezzo a notte dei soggiorni degli anni precedenti nella STESSA SETTIMANA (stesso giorno della settimana)
  * ± windowDays giorni, non di più (i prezzi cambiano di settimana in settimana). Media pesata sulle notti
  * che cadono nel periodo. Solo soggiorni conclusi, non cancellati, con il prezzo.
- * Con `acc` (regole della contabilità) i prezzi di Airbnb e Booking si riportano al prezzo in diretta che lascia
- * in tasca lo stesso netto (commissioni del tempo comprese): così si confrontano prezzi dello stesso tipo.
+ * Con `acc` (regole della contabilità) i prezzi di Airbnb e Booking si riportano alla diretta corrispondente, con la
+ * stessa regola del listino al contrario e la commissione di allora (directRatio). Le dirette contano per intero.
  * Restituisce { perNight, count, stays: [...], from, to } (perNight = null se non c'è niente).
  */
-export function historyPrice(bookings, houseId, checkIn, checkOut, { windowDays = DEFAULT_QUOTE.window_days, today, years = 6, acc = null } = {}) {
+export function historyPrice(bookings, houseId, checkIn, checkOut, { windowDays = DEFAULT_QUOTE.window_days, today, years = 6, acc = null, share = DEFAULT_PRICING.portal_guest_share } = {}) {
   const w = Math.max(0, Math.min(windowDays, MAX_WINDOW_DAYS));
   const n = daysBetween(checkIn, checkOut);
   const stays = [];
@@ -164,11 +163,7 @@ export function historyPrice(bookings, houseId, checkIn, checkOut, { windowDays 
       const inWindow = daysBetween(from, to);
       const paidNight = Math.round(b.total_cents / nights);
       let perNight = paidNight;
-      if (acc && b.channel !== 'diretto') {
-        const a = stayAccount(b, { extras: [], expenses: [], settings: acc });
-        const keepDirect = keepBp(acc, 'diretto', b.check_in);
-        if (a.nights && keepDirect > 0) perNight = Math.round(((a.price - a.commission - a.cedolare) / a.nights) * 10000 / keepDirect);
-      }
+      if (acc && b.channel !== 'diretto') perNight = Math.round((b.total_cents / nights) * directRatio(acc, b.channel, b.check_in, share));
       stays.push({ id: b.id, check_in: b.check_in, check_out: b.check_out, nights, guests: b.guests, channel: b.channel, perNight, paidNight, inWindow });
       sum += perNight * inWindow;
       weight += inWindow;
@@ -179,15 +174,12 @@ export function historyPrice(bookings, houseId, checkIn, checkOut, { windowDays 
 }
 
 /**
- * Prezzo a notte delle case simili su Airbnb (quello che paga l'ospite) riportato al prezzo in diretta che lascia
- * in tasca lo stesso netto: guest × (quanto resta su Airbnb) / (quanto resta in diretta).
+ * Prezzo a notte delle case simili su Airbnb (quello che paga l'ospite) riportato alla diretta corrispondente, con la
+ * stessa regola del listino al contrario: guest × directRatio.
  */
-export function marketDirectNight(guestNight, acc, date) {
+export function marketDirectNight(guestNight, acc, date, share = DEFAULT_PRICING.portal_guest_share) {
   if (!(guestNight > 0)) return null;
-  const keepDirect = keepBp(acc, 'diretto', date);
-  const keepAirbnb = keepBp(acc, 'airbnb', date);
-  if (keepDirect <= 0 || keepAirbnb <= 0) return null;
-  return Math.round((guestNight * keepAirbnb) / keepDirect);
+  return Math.round(guestNight * directRatio(acc, 'airbnb', date, share));
 }
 
 /* ------------------------------ Prezzo consigliato ------------------------------ */

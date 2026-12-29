@@ -1,8 +1,9 @@
 // Listino prezzi (versione 0.14): base per decidere i prezzi della stagione, settimana per settimana.
 // Scelte di Mattia (23/11/2026):
 //  - affitta da giugno a settembre, i prezzi cambiano di settimana in settimana, le prenotazioni arrivano da gennaio a maggio;
-//  - per ogni settimana scrive quanto vuole avere IN TASCA (dopo commissione e cedolare): il gestionale calcola il prezzo
-//    da mettere in diretta, su Airbnb e su Booking perché in tasca resti lo stesso;
+//  - (29/12) per ogni settimana scrive il PREZZO DIRETTO, che è già tutto in tasca (la cedolare delle dirette la paga da un
+//    fondo a parte); su Airbnb e Booking il prezzo è il diretto più una quota della LORO commissione (portal_guest_share, di
+//    partenza 93%), mai la cedolare: così i prezzi non sono troppo alti. In tasca resta il prezzo meno commissione e cedolare;
 //  - commissioni e cedolare sono quelle della Contabilità (una sola fonte: se cambiano lì, cambia anche il listino);
 //  - niente stati delle settimane né spunte "aggiornato sul portale": solo la base per decidere;
 //  - ritmo delle prenotazioni rispetto all'anno scorso e suggerimenti (mai modifiche automatiche).
@@ -21,12 +22,14 @@ export const MONTHS_LONG = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 
  *  - nessuno sconto attivo sui portali (Mattia non ne usa);
  *  - ultimo minuto: −5% a 45 giorni, −10% a 30, −15% a 14 (solo per settimane ancora libere);
  *  - oltre 90 giorni dall'arrivo niente sconti (le prenotazioni arrivano presto: si tiene il prezzo);
+ *  - quota della commissione dei portali messa nel prezzo per l'ospite: 93%, sempre uguale (Mattia, 29/12: 2.100 € → circa 2.550 €);
  *  - ritmo: 15 punti di differenza dall'anno scorso → ±5%.
  */
 export const DEFAULT_PRICING = {
   week_start: 6,
   months: [6, 9],
   discounts: { airbnb: 0, booking: 0 },
+  portal_guest_share: 93,
   floor_cents: 0,
   hold_days: 90,
   last_minute: [{ days: 45, pct: 5 }, { days: 30, pct: 10 }, { days: 14, pct: 15 }],
@@ -69,8 +72,10 @@ export function checkPricingSettings(input) {
     v.discounts[ch] = int(disc[ch] ?? 0, 0, 50);
     if (v.discounts[ch] === null) return bad(`Sconto su ${ch === 'airbnb' ? 'Airbnb' : 'Booking'}: da 0 a 50%`, 'discounts');
   }
+  v.portal_guest_share = int(input.portal_guest_share ?? d.portal_guest_share, 0, 100);
+  if (v.portal_guest_share === null) return bad('Commissione a carico dell’ospite: da 0 a 100%', 'portal_guest_share');
   v.floor_cents = int(input.floor_cents ?? 0, 0, 10000000);
-  if (v.floor_cents === null) return bad('Netto minimo non valido', 'floor_cents');
+  if (v.floor_cents === null) return bad('Prezzo diretto minimo non valido', 'floor_cents');
   v.hold_days = int(input.hold_days ?? d.hold_days, 0, 365);
   if (v.hold_days === null) return bad('Giorni senza sconti: da 0 a 365', 'hold_days');
   const lm = input.last_minute ?? [];
@@ -132,7 +137,7 @@ export function weekMonth(ws) {
 
 /* ------------------------------ Listino salvato ------------------------------ */
 
-/** Netti salvati di una casa e un anno: { 'AAAA-MM-GG': centesimi }. */
+/** Prezzi diretti salvati di una casa e un anno: { 'AAAA-MM-GG': centesimi }. */
 export function listWeeks(prices, houseId, year) {
   const rec = (prices || []).find((p) => p.house_id === houseId && p.year === year);
   if (!rec) return {};
@@ -169,40 +174,72 @@ export function weekForNight(weeks, date) {
 
 /* ------------------------------ Prezzi per canale ------------------------------ */
 
-/** Su ogni canale, quanto resta in tasca di 1 € pagato dall'ospite (in centesimi di punto): 10000 − commissione − cedolare. */
+/**
+ * Quanto resta in tasca di 1 € pagato dall'ospite (in centesimi di punto). Dirette: tutto (10000), la cedolare Mattia la paga
+ * da un fondo a parte. Airbnb e Booking: 10000 − commissione − cedolare. Vale SOLO per listino e preventivo, non per la contabilità.
+ */
 export function keepBp(acc, channel, date) {
+  if (channel === 'diretto') return 10000;
   const rule = channelRule(acc, channel, date);
-  return 10000 - (channel === 'diretto' ? 0 : effectiveBp(rule)) - acc.cedolare_bp;
+  return 10000 - effectiveBp(rule) - acc.cedolare_bp;
 }
 
 const ceilEuro = (cents) => Math.ceil(cents / 100 - 1e-9) * 100;
 
 /**
- * Prezzi da mettere su ogni canale perché in tasca resti il netto della settimana.
- * Il prezzo a notte si arrotonda all'euro in su (così il netto non scende mai sotto quello scelto).
+ * Rapporto tra prezzo diretto e prezzo pagato dall'ospite sul portale: 1 − quota × commissione.
+ * diretto = portale × rapporto; portale = diretto / rapporto. Dirette: 1.
+ */
+export function directRatio(acc, channel, date, share = DEFAULT_PRICING.portal_guest_share) {
+  if (channel === 'diretto') return 1;
+  return 1 - (share / 100) * (effectiveBp(channelRule(acc, channel, date)) / 10000);
+}
+
+/**
+ * Prezzi da mettere su ogni canale partendo dal prezzo diretto della settimana (tutto in tasca).
+ * Sui portali: il diretto più la quota di commissione a carico dell'ospite (share); il prezzo a notte si arrotonda all'euro in su.
  * Con uno sconto attivo sul portale (es. Genius) il prezzo da inserire è più alto: dopo lo sconto torna giusto.
  * Restituisce { diretto: {...}, airbnb: {...}, booking: {...} } con:
- *   night (da inserire, a notte), week (7 notti), guestNight (pagato dall'ospite dopo lo sconto),
+ *   night (da inserire, a notte), week (7 notti), guestNight e guestWeek (pagato dall'ospite dopo lo sconto),
  *   commissionBp (commissione con IVA), keepWeek (in tasca davvero con quel prezzo), discount (%).
  */
-export function channelPrices(netWeekCents, { acc, date, discounts = {} }) {
+export function channelPrices(directWeekCents, { acc, date, discounts = {}, share = DEFAULT_PRICING.portal_guest_share }) {
   const out = {};
   for (const ch of CHANNEL_ORDER) {
     const keep = keepBp(acc, ch, date);
-    if (!(netWeekCents > 0) || keep <= 0) { out[ch] = null; continue; }
-    const disc = ch === 'diretto' ? 0 : discounts[ch] || 0;
-    const grossNight = (netWeekCents / 7) * 10000 / keep;
-    const night = ceilEuro(grossNight / (1 - disc / 100));
+    if (!(directWeekCents > 0) || keep <= 0) { out[ch] = null; continue; }
+    if (ch === 'diretto') {
+      const night = Math.round(directWeekCents / 700) * 100;
+      out[ch] = { night, week: directWeekCents, guestNight: night, guestWeek: directWeekCents, keepWeek: directWeekCents, discount: 0, commissionBp: 0, withheld: false };
+      continue;
+    }
+    const disc = discounts[ch] || 0;
+    const night = ceilEuro(directWeekCents / 7 / directRatio(acc, ch, date, share) / (1 - disc / 100));
     const guestNight = Math.round(night * (1 - disc / 100));
-    const keepWeek = Math.round((guestNight * 7 * keep) / 10000);
     const rule = channelRule(acc, ch, date);
-    out[ch] = { night, week: night * 7, guestNight, keepWeek, discount: disc, commissionBp: ch === 'diretto' ? 0 : effectiveBp(rule), withheld: Boolean(rule.withheld) };
+    out[ch] = { night, week: night * 7, guestNight, guestWeek: guestNight * 7, keepWeek: Math.round((guestNight * 7 * keep) / 10000), discount: disc, commissionBp: effectiveBp(rule), withheld: Boolean(rule.withheld) };
   }
   return out;
 }
 
+/**
+ * Il prezzo Airbnb della settimana rispetto alle case simili libere (m = weekMarket). Serve MENTRE si sceglie il prezzo.
+ * level: 'alto' (oltre il 10% sopra: rischio di non prenotare), 'linea', 'basso' (oltre il 10% sotto), 'pochi' (meno di 3 prezzi).
+ * marketPocket: cosa resterebbe in tasca mettendo il loro prezzo; alignDirect: la diretta che porta Airbnb al loro prezzo.
+ */
+export function marketCheck(m, { airbnbGuestWeek, acc, date, share, minFree = 3 }) {
+  if (!m) return null;
+  if (!m.median || m.free < minFree) return { level: 'pochi', free: m.free, checked: m.checked, taken: m.taken };
+  const pocket = Math.round((m.median * keepBp(acc, 'airbnb', date)) / 10000);
+  const alignDirect = Math.floor((m.median * directRatio(acc, 'airbnb', date, share)) / 1000) * 1000;
+  const base = { median: m.median, marketPocket: pocket, alignDirect, free: m.free, checked: m.checked, taken: m.taken, busy: m.takenPct >= 70 };
+  if (!(airbnbGuestWeek > 0)) return { ...base, level: null, diff: null };
+  const diff = Math.round(((airbnbGuestWeek - m.median) / m.median) * 100);
+  return { ...base, diff, level: diff > 10 ? 'alto' : diff < -10 ? 'basso' : 'linea' };
+}
+
 /** Prezzo in diretta (quello del preventivo) per le notti da checkIn a checkOut, dal listino. null se manca qualche notte. */
-export function directPriceFromList(weeks, { checkIn, checkOut, acc }) {
+export function directPriceFromList(weeks, { checkIn, checkOut }) {
   if (!isIsoDate(checkIn) || !isIsoDate(checkOut) || checkOut <= checkIn) return null;
   let total = 0;
   const used = new Set();
@@ -210,9 +247,9 @@ export function directPriceFromList(weeks, { checkIn, checkOut, acc }) {
     const k = weekForNight(weeks, d);
     if (!k || !(weeks[k] > 0)) return null;
     used.add(k);
-    total += channelPrices(weeks[k], { acc, date: k }).diretto.night;
+    total += weeks[k] / 7;
   }
-  return { total, weeks: [...used].sort() };
+  return { total: Math.round(total / 100) * 100, weeks: [...used].sort() };
 }
 
 /* ------------------------------ Storico ------------------------------ */
@@ -220,13 +257,17 @@ export function directPriceFromList(weeks, { checkIn, checkOut, acc }) {
 /**
  * Netto in tasca della stessa settimana k anni fa (52 settimane per anno: stesso giorno della settimana).
  * Media pesata sulle notti vendute in quella settimana, riportata a 7 notti. Usa le regole della contabilità
- * valide allora (es. Airbnb al 3% prima del 13/10/2026). Restituisce { net, nights, stays } o null.
+ * valide allora (es. Airbnb al 3% prima del 13/10/2026). Dirette: importo pieno. Portali: meno commissione e cedolare.
+ * direct = la diretta corrispondente (per i portali: prezzo × directRatio), da confrontare con il prezzo da scrivere.
+ * Restituisce { net, direct, nights, stays } o null.
  */
 export function weekHistory(bookings, house, ws, k = 1, extras = []) {
   const acc = accountingSettings(house);
+  const share = pricingSettings(house).portal_guest_share;
   const from = addDays(ws, -364 * k);
   const to = addDays(from, 7);
   let sum = 0;
+  let sumDirect = 0;
   let nights = 0;
   const stays = [];
   for (const b of bookings) {
@@ -234,14 +275,16 @@ export function weekHistory(bookings, house, ws, k = 1, extras = []) {
     if (!(b.check_in < to && b.check_out > from)) continue;
     const a = stayAccount(b, { extras, settings: acc });
     if (!a.nights) continue;
-    const perNight = (a.price - a.commission - a.cedolare) / a.nights;
+    const direct = b.channel === 'diretto';
+    const perNight = (direct ? a.price : a.price - a.commission - a.cedolare) / a.nights;
     const inWeek = daysBetween(b.check_in > from ? b.check_in : from, b.check_out < to ? b.check_out : to);
     sum += perNight * inWeek;
+    sumDirect += (a.price / a.nights) * directRatio(acc, b.channel, b.check_in, share) * inWeek;
     nights += inWeek;
     stays.push({ id: b.id, channel: b.channel, check_in: b.check_in, check_out: b.check_out, price: a.price, nights: a.nights });
   }
   if (!nights) return null;
-  return { net: Math.round((sum / nights) * 7), nights, stays, from };
+  return { net: Math.round((sum / nights) * 7), direct: Math.round((sumDirect / nights) * 7), nights, stays, from };
 }
 
 /* ------------------------------ Ritmo delle prenotazioni ------------------------------ */
@@ -375,8 +418,8 @@ export function buildList({ bookings, prices, extras = [], house, year, today })
     const p = pace.find((x) => x.month === weekMonth(ws)) || null;
     return {
       ws, net, sold, ly, ly2,
-      prices: net ? channelPrices(net, { acc, date: ws, discounts: settings.discounts }) : null,
-      suggestion: weekSuggestion({ ws, net, lyNet: ly && ly.net, sold, pace: p, today, settings }),
+      prices: net ? channelPrices(net, { acc, date: ws, discounts: settings.discounts, share: settings.portal_guest_share }) : null,
+      suggestion: weekSuggestion({ ws, net, lyNet: ly && ly.direct, sold, pace: p, today, settings }),
     };
   });
   return { year, weeks, pace, acc, settings, saved };

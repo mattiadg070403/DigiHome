@@ -282,13 +282,14 @@ const round10 = (cents) => Math.round(cents / 1000) * 1000;
 
 /**
  * Consiglio sul prezzo di una settimana in base al mercato. myAirbnbWeek: il tuo prezzo su Airbnb per 7 notti
- * (dal listino); net: il tuo netto in tasca. Si confronta lo stesso tipo di prezzo (quello che paga l'ospite su Airbnb).
+ * (dal listino); net: il tuo prezzo diretto. Si confronta lo stesso tipo di prezzo (quello che paga l'ospite su Airbnb).
  *  - molte case già prenotate (≥ 70%) e tu sotto la mediana delle libere → alza verso la mediana;
- *  - molte libere (≥ 60%) a meno di 60 giorni e tu sopra la mediana di oltre il 10% → scendi verso la mediana;
+ *  - tu sopra la mediana di oltre il 10% e la settimana non è quasi piena → scendi verso la mediana, anche lontano
+ *    dall'arrivo (Mattia, 29/12: su Airbnb i prezzi non devono essere così alti che nessuno prenota);
  *  - altrimenti, se sei molto lontano (oltre il 20%) dalla mediana → segnala.
- * Restituisce null oppure { text, pct, target } (target = netto suggerito, arrotondato a 10 €).
+ * Restituisce null oppure { text, pct, target } (target = prezzo diretto suggerito, arrotondato a 10 €).
  */
-export function marketAdvice(m, { myAirbnbWeek, net, daysToArrival, minFree = 3 }) {
+export function marketAdvice(m, { myAirbnbWeek, net, minFree = 3 }) {
   if (!m || !(myAirbnbWeek > 0) || !(net > 0)) return null;
   if (m.free < minFree || !m.median) {
     if (m.checked >= 5 && m.takenPct >= 80) return { text: `${m.taken} case simili su ${m.checked} già non disponibili: settimana molto richiesta, puoi tenere o alzare il prezzo`, pct: 0, target: null };
@@ -300,9 +301,9 @@ export function marketAdvice(m, { myAirbnbWeek, net, daysToArrival, minFree = 3 
     const f = Math.min(1.15, m.median / myAirbnbWeek);
     return { text: `${m.taken} case simili su ${m.checked} già prenotate e sei il ${-diff}% sotto la media delle libere: valuta di alzare`, pct: Math.round((f - 1) * 100), target: toward(f) };
   }
-  if (m.takenPct <= 40 && diff > 10 && daysToArrival !== null && daysToArrival <= 60) {
-    const f = Math.max(0.85, m.median / myAirbnbWeek);
-    return { text: `${m.free} case simili su ${m.checked} ancora libere e sei il ${diff}% sopra la loro media: valuta di scendere`, pct: Math.round((f - 1) * 100), target: toward(f) };
+  if (m.takenPct < 70 && diff > 10) {
+    const f = Math.max(0.8, m.median / myAirbnbWeek);
+    return { text: `${m.free} case simili su ${m.checked} ancora libere e su Airbnb sei il ${diff}% sopra la loro media: rischi di non ricevere prenotazioni, valuta di scendere`, pct: Math.round((f - 1) * 100), target: toward(f) };
   }
   if (Math.abs(diff) >= 20) return { text: `Sei il ${Math.abs(diff)}% ${diff > 0 ? 'sopra' : 'sotto'} la media delle case simili libere`, pct: 0, target: null };
   return null;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_ACCOUNTING } from '../public/shared/accounting.js';
 import {
   DEFAULT_PRICING, bookingPace, bookedOn, buildList, channelPrices, checkPricingSettings, checkWeekChanges,
-  directPriceFromList, pricingSettings, seasonWeeks, seasonYear, weekHistory, weekSuggestion,
+  directPriceFromList, marketCheck, pricingSettings, seasonWeeks, seasonYear, weekHistory, weekSuggestion,
 } from '../public/shared/pricing.js';
 import { weekday } from '../public/shared/dates.js';
 
@@ -11,20 +11,20 @@ const acc = JSON.parse(JSON.stringify(DEFAULT_ACCOUNTING));
 const house = { id: 'faro-blu', accounting: JSON.stringify(acc), pricing: null };
 const S = pricingSettings(house);
 
-test('prezzi per canale: in tasca resta lo stesso netto (conti dello screenshot di Mattia)', () => {
-  // 79 € a notte in tasca = 100 € in diretta (cedolare 21%).
-  const p = channelPrices(79 * 7 * 100, { acc, date: '2027-06-05' });
-  assert.equal(p.diretto.night, 10000);
-  // Airbnb 15,5% + IVA = 18,91%: 79 / (1 − 0,1891 − 0,21) = 131,47 → 132 € a notte (arrotondato in su).
+test('prezzi per canale: diretta tutta in tasca, portali con il 93% della loro commissione (esempio di Ferragosto)', () => {
+  const p = channelPrices(210000, { acc, date: '2027-08-14' });
+  assert.deepEqual([p.diretto.night, p.diretto.week, p.diretto.keepWeek], [30000, 210000, 210000]);
+  // Airbnb 15,5% + IVA = 18,91%: 2.100 / (1 − 0,93 × 0,1891) = 2.548 → 365 € a notte.
   assert.equal(p.airbnb.commissionBp, 1891);
-  assert.equal(p.airbnb.night, 13200);
-  assert.equal(p.airbnb.week, 92400);
-  // Booking: 16,16% (dalla contabilità) → 79 / 0,6284 = 125,72 → 126 €.
-  assert.equal(p.booking.night, 12600);
-  // Con l'arrotondamento in su il netto vero non scende mai sotto quello scelto.
-  for (const ch of ['diretto', 'airbnb', 'booking']) assert.ok(p[ch].keepWeek >= 79 * 7 * 100, ch);
-  // Controllo inverso come nello screenshot: 100 € su Airbnb lasciano 60,09 €.
-  assert.equal(Math.round(10000 * (10000 - 1891 - 2100) / 10000), 6009);
+  assert.deepEqual([p.airbnb.night, p.airbnb.week], [36500, 255500]);
+  assert.equal(p.airbnb.keepWeek, Math.round(255500 * 0.6009)); // meno commissione e cedolare
+  // Booking 16,16%: prezzo diverso, più basso.
+  assert.deepEqual([p.booking.night, p.booking.week], [35400, 247800]);
+  assert.equal(p.booking.keepWeek, Math.round(247800 * 0.6284));
+  // La quota si cambia: 0% = stesso prezzo della diretta, 100% = commissione tutta all'ospite.
+  assert.equal(channelPrices(210000, { acc, date: '2027-08-14', share: 0 }).airbnb.night, 30000);
+  assert.equal(channelPrices(210000, { acc, date: '2027-08-14', share: 70 }).airbnb.night, 34600);
+  assert.equal(channelPrices(210000, { acc, date: '2027-08-14', share: 100 }).airbnb.night, 37000);
 });
 
 test('prezzi per canale: commissione valida in quella data e sconto attivo sul portale', () => {
@@ -33,8 +33,23 @@ test('prezzi per canale: commissione valida in quella data e sconto attivo sul p
   const genius = channelPrices(70000, { acc, date: '2027-06-05', discounts: { booking: 10 } });
   const plain = channelPrices(70000, { acc, date: '2027-06-05' });
   assert.ok(genius.booking.night > plain.booking.night);
-  assert.ok(genius.booking.keepWeek >= 70000); // dopo lo sconto Genius in tasca resta comunque il netto
+  assert.ok(Math.abs(genius.booking.guestNight - plain.booking.guestNight) <= 100); // dopo lo sconto l'ospite paga lo stesso
   assert.equal(channelPrices(0, { acc, date: '2027-06-05' }).diretto, null);
+});
+
+test('indicazione rispetto alle case simili mentre si scrive il prezzo', () => {
+  const m = (night, o = {}) => ({ checked: 10, taken: 4, free: 6, takenPct: 40, median: night * 700, ...o });
+  const at = (mk, direct = 210000) => marketCheck(mk, { airbnbGuestWeek: channelPrices(direct, { acc, date: '2027-08-14' }).airbnb.guestWeek, acc, date: '2027-08-14', share: 93 });
+  const high = at(m(320));
+  assert.equal(high.level, 'alto');
+  assert.equal(high.diff, 14);
+  assert.equal(high.alignDirect, 184000);
+  // Scrivendo la diretta consigliata si torna in linea.
+  assert.equal(at(m(320), high.alignDirect).level, 'linea');
+  assert.equal(at(m(350)).level, 'linea');
+  assert.equal(at(m(430)).level, 'basso');
+  assert.equal(at(m(320, { free: 2 })).level, 'pochi');
+  assert.equal(at(null), null);
 });
 
 test('settimane della stagione: da sabato, giugno–settembre, almeno 4 notti dentro', () => {
@@ -54,6 +69,10 @@ test('impostazioni: valori di partenza e controlli', () => {
   assert.deepEqual(pricingSettings({}), DEFAULT_PRICING);
   assert.equal(checkPricingSettings({ ...DEFAULT_PRICING, months: [9, 6] }).ok, false);
   assert.equal(checkPricingSettings({ ...DEFAULT_PRICING, discounts: { airbnb: 60 } }).ok, false);
+  // Impostazioni salvate prima del 29/12 (senza la quota): valgono e prendono il 93%.
+  const { portal_guest_share: _s, ...older } = DEFAULT_PRICING;
+  assert.equal(checkPricingSettings(older).value.portal_guest_share, 93);
+  assert.equal(checkPricingSettings({ ...DEFAULT_PRICING, portal_guest_share: 101 }).ok, false);
   assert.equal(checkPricingSettings({ ...DEFAULT_PRICING, last_minute: [{ days: 30, pct: 5 }, { days: 30, pct: 10 }] }).ok, false);
   const ok = checkPricingSettings({ ...DEFAULT_PRICING, last_minute: [{ days: 14, pct: 15 }, { days: 45, pct: 5 }, { days: 20, pct: 0 }] });
   assert.deepEqual(ok.value.last_minute.map((x) => x.days), [45, 14]); // ordinati, quelli a 0% tolti
@@ -67,16 +86,19 @@ const stay = (o) => ({ house_id: 'faro-blu', stage: 'chiusa', channel: 'diretto'
 
 test('storico: netto in tasca della stessa settimana dell’anno scorso, con le regole di allora', () => {
   const bookings = [
-    stay({ id: 'a', check_in: '2026-06-06', check_out: '2026-06-13', total_cents: 140000 }), // diretto: 1400 − 21% = 1106
+    stay({ id: 'a', check_in: '2026-06-06', check_out: '2026-06-13', total_cents: 140000 }), // diretto: tutto in tasca
     stay({ id: 'b', channel: 'airbnb', check_in: '2026-06-13', check_out: '2026-06-16', total_cents: 60000 }),
   ];
   const h = weekHistory(bookings, house, '2027-06-05');
-  assert.equal(h.net, 110600);
+  assert.equal(h.net, 140000);
+  assert.equal(h.direct, 140000);
   assert.equal(h.nights, 7);
   const h2 = weekHistory(bookings, house, '2027-06-12');
   // 3 notti Airbnb (al 3% + IVA prima di ottobre 2026): 600 − 21,96 − 126 = 452,04 → 150,68 a notte → ×7
   assert.equal(h2.nights, 3);
   assert.equal(h2.net, Math.round(((60000 - Math.round(60000 * 0.0366) - 12600) / 3) * 7));
+  // Diretta corrispondente: prezzo dell'ospite × (1 − 93% × 3,66%).
+  assert.equal(h2.direct, Math.round((60000 / 3) * (1 - 0.93 * 0.0366) * 7));
   assert.equal(weekHistory(bookings, house, '2027-07-03'), null);
 });
 
@@ -144,14 +166,16 @@ test('listino completo e prezzo del preventivo dal listino (soggiorni a cavallo 
   const list = buildList({ bookings: [], prices, house, year: 2027, today: '2026-11-23' });
   const w = list.weeks.find((x) => x.ws === '2027-07-03');
   assert.equal(w.net, 140000);
-  assert.equal(w.prices.diretto.night, 25400); // 200 € a notte in tasca → 253,16 → 254 €
+  assert.equal(w.prices.diretto.night, 20000); // 1.400 € a settimana = 200 € a notte
   // Dal 7 al 14 luglio: 3 notti della prima settimana + 4 della seconda.
   const weeks = { '2027-07-03': 140000, '2027-07-10': 175000 };
-  const r = directPriceFromList(weeks, { checkIn: '2027-07-07', checkOut: '2027-07-14', acc });
-  assert.equal(r.total, 3 * 25400 + 4 * 31700); // 250 € netti → 316,46 → 317 €
+  const r = directPriceFromList(weeks, { checkIn: '2027-07-07', checkOut: '2027-07-14' });
+  assert.equal(r.total, 3 * 20000 + 4 * 25000);
+  // Settimana intera: esattamente il prezzo scritto, anche se non divisibile per 7.
+  assert.equal(directPriceFromList({ '2027-07-03': 150000 }, { checkIn: '2027-07-03', checkOut: '2027-07-10' }).total, 150000);
   assert.deepEqual(r.weeks, ['2027-07-03', '2027-07-10']);
   // Una notte senza listino: niente prezzo dal listino.
-  assert.equal(directPriceFromList(weeks, { checkIn: '2027-07-15', checkOut: '2027-07-20', acc }), null);
+  assert.equal(directPriceFromList(weeks, { checkIn: '2027-07-15', checkOut: '2027-07-20' }), null);
 });
 
 test('operazioni: listino solo per l’amministratore, settimane unite, registro senza dati personali', async () => {

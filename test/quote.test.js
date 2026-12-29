@@ -153,14 +153,14 @@ test('storico del preventivo: solo la settimana corrispondente (sabato con sabat
   assert.equal(r.value.window_days, 3);
 });
 
-test('storico del preventivo: Airbnb e Booking riportati al prezzo in diretta con lo stesso netto', () => {
+test('storico del preventivo: Airbnb e Booking riportati alla diretta con la regola del listino', () => {
   const acc = { ...DEFAULT_ACCOUNTING, channels: { ...DEFAULT_ACCOUNTING.channels, airbnb: [{ from: '2000-01-01', pct_bp: 1891, vat: false, withheld: false }] } };
   const list = [bk('2026-07-04', '2026-07-11', 70000, { channel: 'airbnb' })]; // 100 €/notte pagati su Airbnb
   const h = historyPrice(list, 'faro-blu', '2027-07-03', '2027-07-10', { windowDays: 0, today: '2026-11-28', acc });
-  // In tasca: 100 − 18,91 − 21 = 60,09 €/notte → in diretta (resta il 79%): 76,06 €
+  // 100 € su Airbnb ↔ 100 × (1 − 93% × 18,91%) = 82,41 € in diretta
   assert.equal(h.stays[0].paidNight, 10000);
-  assert.equal(h.perNight, Math.round(((10000 - 1891 - 2100) * 10000) / 7900));
-  assert.equal(marketDirectNight(10000, acc, '2027-07-03'), Math.round(10000 * (10000 - 1891 - 2100) / 7900));
+  assert.equal(h.perNight, 8241);
+  assert.equal(marketDirectNight(10000, acc, '2027-07-03'), 8241);
 });
 
 test('prezzo consigliato: mercato delle case simili e storico insieme (60% mercato)', () => {

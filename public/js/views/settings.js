@@ -603,6 +603,7 @@ function pricingSettingsDialog(ctx, house) {
   const toM = select(monthOpts, cur.months[1], 'Ultimo mese della stagione');
   const discA = num(cur.discounts.airbnb, 'Sconto attivo su Airbnb in percentuale');
   const discB = num(cur.discounts.booking, 'Sconto attivo su Booking in percentuale');
+  const share = num(cur.portal_guest_share, 'Commissione a carico dell’ospite in percentuale');
   const floor = h('input', { class: 'input', inputmode: 'decimal', value: centsToInput(cur.floor_cents), placeholder: 'nessuno' });
   const hold = num(cur.hold_days, 'Giorni prima dell’arrivo senza sconti');
   const lm = [0, 1, 2].map((i) => ({ days: num(cur.last_minute[i]?.days, 'Entro giorni dall’arrivo'), pct: num(cur.last_minute[i]?.pct, 'Sconto in percentuale') }));
@@ -615,10 +616,13 @@ function pricingSettingsDialog(ctx, house) {
     content: h('div', { class: 'stack' },
       h('div', { class: 'form-grid' },
         field('Le settimane iniziano di', weekStart, { hint: 'Il prezzo a notte vale anche per soggiorni con altri giorni di arrivo' }),
-        field('Netto minimo a settimana (€)', floor, { hint: 'I suggerimenti non scendono mai sotto. Vuoto = nessuno' })),
+        field('Prezzo diretto minimo a settimana (€)', floor, { hint: 'I suggerimenti non scendono mai sotto. Vuoto = nessuno' })),
+      h('h3', { text: 'Prezzi su Airbnb e Booking' }),
+      field('Commissione a carico dell’ospite (%)', share, { hint: 'Il resto lo metti tu. Più è alta, più incassi ma più è caro l’annuncio' }),
+      h('p', { class: 'muted small', text: 'Consiglio: 93% di solito (2.100 € in diretta → circa 2.550 € su Airbnb). Scendi verso 70% (→ circa 2.420 €) se il listino dice spesso «Troppo alto» o se le settimane restano vuote, soprattutto a giugno e settembre.' }),
       pair(fromM, toM, 'Stagione: dal mese', 'al mese'),
       h('h3', { text: 'Sconti attivi sui portali' }),
-      h('p', { class: 'muted small', text: 'Solo se ne hai attivati (es. Genius o tariffe mobile su Booking, promozioni su Airbnb): il prezzo da inserire diventa più alto, così dopo lo sconto in tasca resta lo stesso. Vuoto = nessuno.' }),
+      h('p', { class: 'muted small', text: 'Solo se ne hai attivati (es. Genius o tariffe mobile su Booking, promozioni su Airbnb): il prezzo da inserire diventa più alto, così dopo lo sconto l’ospite paga quello giusto. Vuoto = nessuno.' }),
       pair(discA, discB, 'Airbnb (%)', 'Booking (%)'),
       h('h3', { text: 'Suggerimenti' }),
       field('Niente sconti se mancano più di (giorni all’arrivo)', hold, { hint: 'Le prenotazioni arrivano presto: lontano dall’arrivo si tiene il prezzo' }),
@@ -639,10 +643,10 @@ function pricingSettingsDialog(ctx, house) {
     dlg.setBanner('');
     const n = (el) => (String(el.value).trim() === '' ? 0 : Number(String(el.value).trim()));
     const fl = parseEuro(floor.value);
-    if (fl === null) { setFieldError(floor, 'Importo non valido'); dlg.setBanner('Controlla il netto minimo.'); return; }
+    if (fl === null) { setFieldError(floor, 'Importo non valido'); dlg.setBanner('Controlla il prezzo minimo.'); return; }
     const input = {
       week_start: Number(weekStart.value), months: [Number(fromM.value), Number(toM.value)],
-      discounts: { airbnb: n(discA), booking: n(discB) }, floor_cents: fl, hold_days: n(hold),
+      discounts: { airbnb: n(discA), booking: n(discB) }, portal_guest_share: n(share), floor_cents: fl, hold_days: n(hold),
       last_minute: lm.map((x) => ({ days: n(x.days), pct: n(x.pct) })).filter((x) => x.days || x.pct),
       pace: { gap_pts: n(gap), up_pct: n(up), down_pct: n(down) },
     };

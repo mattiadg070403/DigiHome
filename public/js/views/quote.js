@@ -13,7 +13,7 @@ import { waNumber } from './contact.js';
 import { dateRangeField } from '../pickers.js';
 import { occupiedNights } from '../../shared/booking.js';
 import { accountingSettings } from '../../shared/accounting.js';
-import { directPriceFromList, listWeeks, pricingSettings, seasonWeeks } from '../../shared/pricing.js';
+import { channelPrices, directPriceFromList, listWeeks, pricingSettings, seasonWeeks } from '../../shared/pricing.js';
 import { quoteMarket } from '../../shared/market.js';
 import { renderPricing } from './pricing.js';
 
@@ -148,35 +148,36 @@ export function renderQuote(ctx) {
     const acc = accountingSettings(house);
     let qm = null;
     let marketNight = null;
+    const ps = pricingSettings(house);
+    const share = ps.portal_guest_share;
     if (ok) {
-      const ps = pricingSettings(house);
       const yearWeeks = seasonWeeks(Number(q.checkIn.slice(0, 4)), ps).filter((ws) => ws < q.checkOut && addDays(ws, 7) > q.checkIn);
       qm = quoteMarket(d.marketPrices || [], d.marketComps || [], house.id, yearWeeks, { checkIn: q.checkIn, checkOut: q.checkOut });
-      marketNight = qm && qm.perNight ? marketDirectNight(qm.perNight, acc, q.checkIn) : null;
+      marketNight = qm && qm.perNight ? marketDirectNight(qm.perNight, acc, q.checkIn, share) : null;
     }
 
     // Prezzo consigliato: storico della stessa settimana (± pochi giorni) + mercato delle case simili su Airbnb.
     let sug = null;
     let fromList = null;
     if (ok) {
-      const hist = historyPrice(d.bookings, house.id, q.checkIn, q.checkOut, { windowDays: settings.window_days, today: ui.today, acc });
+      const hist = historyPrice(d.bookings, house.id, q.checkIn, q.checkOut, { windowDays: settings.window_days, today: ui.today, acc, share });
       sug = suggestPrice(hist, { checkIn: q.checkIn, checkOut: q.checkOut, today: ui.today, settings, marketNight });
       // Prima il listino (il prezzo deciso per quelle settimane), poi la valutazione come confronto.
       // (Le notti che non sono nel listino di quell'anno, es. a cavallo di capodanno, lasciano il consiglio alla valutazione.)
-      fromList = directPriceFromList(listWeeks(d.prices, house.id, Number(q.checkIn.slice(0, 4))), { checkIn: q.checkIn, checkOut: q.checkOut, acc });
+      fromList = directPriceFromList(listWeeks(d.prices, house.id, Number(q.checkIn.slice(0, 4))), { checkIn: q.checkIn, checkOut: q.checkOut });
       const round1 = (c) => Math.round(c / 100) * 100;
       const histLine = hist.perNight
         ? `Storico, stessa settimana degli anni scorsi${hist.windowDays ? ` (± ${hist.windowDays} ${hist.windowDays === 1 ? 'giorno' : 'giorni'})` : ''}: ${fmtEuro(round1(hist.perNight))} a notte (${hist.count} ${hist.count === 1 ? 'soggiorno' : 'soggiorni'})`
         : 'Storico: nessun soggiorno nella stessa settimana degli anni scorsi';
       const mktLine = marketNight
-        ? `Case simili su Airbnb: ${fmtEuro(round1(qm.perNight))} a notte per l’ospite → ${fmtEuro(round1(marketNight))} a notte in diretta (stesso netto in tasca)`
+        ? `Case simili su Airbnb: ${fmtEuro(round1(qm.perNight))} a notte per l’ospite → ${fmtEuro(round1(marketNight))} a notte in diretta`
         : qm ? 'Case simili su Airbnb: quasi tutte già occupate in quelle settimane, nessun prezzo da confrontare' : 'Case simili su Airbnb: nessun dato per queste settimane';
       const mixLine = sug && sug.source === 'mix' ? `Peso: ${Math.round(MARKET_WEIGHT * 100)}% mercato, ${Math.round((1 - MARKET_WEIGHT) * 100)}% storico → ${fmtEuro(round1(sug.baseNight))} a notte` : null;
       const staysBox = hist.count ? h('details', { class: 'quote-hist' }, h('summary', { text: 'Vedi i soggiorni usati' }),
         h('ul', null, hist.stays.map((st) => h('li', null,
           h('span', { text: `${formatItDate(st.check_in)} → ${formatItDate(st.check_out)} · ${st.guests} pers. · ` }), chan(st.channel),
           h('span', { text: st.channel === 'diretto' ? ` · ${fmtEuro(st.perNight)} a notte` : ` · ${fmtEuro(st.paidNight)} a notte (in diretta: ${fmtEuro(round1(st.perNight))})` })))),
-        h('p', { class: 'muted small', text: 'Airbnb e Booking sono riportati al prezzo in diretta che lascia in tasca lo stesso netto (commissioni di allora).' })) : null;
+        h('p', { class: 'muted small', text: `Le dirette contano per intero. Airbnb e Booking: riportati alla diretta con la stessa regola del listino (commissione di allora).` })) : null;
       const listBox = fromList ? h('div', { class: 'stack acc-tight' },
         h('div', { class: 'quote-suggest' },
           h('div', { class: 'quote-big', text: fmtEuro(fromList.total) }),
@@ -216,8 +217,13 @@ export function renderQuote(ctx) {
     const tax = ok ? touristTax(q.checkIn, q.checkOut, q.guests, taxSet) : null;
     taxLine.textContent = tax ? `Tassa di soggiorno (a parte): ${explainTax(tax, q.guests)}` : '';
 
-    // Mercato: quanto sono occupate le case simili e come sta il tuo prezzo rispetto a loro (stesso netto in tasca).
+    // Quanto pagherebbe lo stesso ospite su Airbnb (testo voluto da Mattia, 29/12: solo questo).
     marketBox.replaceChildren();
+    if (ok && priceC) {
+      const air = channelPrices((priceC / n) * 7, { acc, date: q.checkIn, discounts: ps.discounts, share }).airbnb;
+      if (air) marketBox.append(h('p', { class: 'small', text: `In diretta ti restano ${fmtEuro(priceC)}. Su Airbnb l’ospite pagherebbe ${fmtEuro(air.guestNight * n)}.` }));
+    }
+    // Mercato: quanto sono occupate le case simili e come sta il tuo prezzo rispetto a loro.
     if (ok && qm) {
       const mine = priceC && n ? Math.round(priceC / n) : null;
       const diff = mine && marketNight ? Math.round(((mine - marketNight) / marketNight) * 100) : null;

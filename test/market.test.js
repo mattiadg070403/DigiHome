@@ -61,9 +61,11 @@ test('sintesi della settimana e consigli sul prezzo', () => {
   assert.ok(up.target > 110000 && up.pct > 0 && up.pct <= 15);
   // Molte libere, vicino alla data, tu sopra → scendi.
   const free = { ...m, taken: 2, free: 8, takenPct: 20 };
-  const down = marketAdvice(free, { myAirbnbWeek: 260000, net: 160000, daysToArrival: 30 });
+  const down = marketAdvice(free, { myAirbnbWeek: 260000, net: 160000 });
   assert.match(down.text, /ancora libere.*valuta di scendere/);
-  assert.ok(down.target < 160000 && down.pct >= -15);
+  assert.ok(down.target < 160000 && down.pct >= -20);
+  // Settimana quasi piena e tu un po' sopra: non si consiglia di scendere.
+  assert.equal(marketAdvice(m, { myAirbnbWeek: 240000, net: 160000 }), null);
   // Troppo poche libere per un prezzo: solo il segnale della richiesta.
   const few = marketAdvice({ ...m, free: 1, taken: 9, takenPct: 90, median: null }, { myAirbnbWeek: 200000, net: 120000, daysToArrival: 100 });
   assert.match(few.text, /molto richiesta/);

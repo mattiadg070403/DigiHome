@@ -1,14 +1,14 @@
-// Listino prezzi: per ogni settimana della stagione il netto che si vuole in tasca; prezzi per diretto, Airbnb e
-// Booking calcolati dalle commissioni della contabilità; anno scorso, ritmo delle prenotazioni e suggerimenti.
+// Listino prezzi: per ogni settimana della stagione il prezzo diretto (tutto in tasca); prezzi per Airbnb e Booking
+// calcolati dalle commissioni della contabilità, con l'indicazione rispetto alle case simili mentre si scrive; anno scorso, ritmo delle prenotazioni e suggerimenti.
 // Solo una base per decidere (scelta di Mattia): niente stati delle settimane, niente spunte sui portali,
 // nessun prezzo cambiato da solo. Lo modifica solo l'amministratore; i collaboratori lo vedono.
 
 import { h, icon } from '../dom.js';
 import { houseVars, segmented, confirmDialog, setFieldError } from '../ui.js';
-import { addDays, daysBetween, fmtShort } from '../../shared/dates.js';
+import { addDays, fmtShort } from '../../shared/dates.js';
 import { fmtEuro, parseEuro, centsToInput } from '../../shared/money.js';
 import { channelRule, effectiveBp } from '../../shared/accounting.js';
-import { MONTHS_LONG, WEEKDAYS, buildList, listWeeks, seasonYear, pricingSettings, weekMonth } from '../../shared/pricing.js';
+import { MONTHS_LONG, WEEKDAYS, buildList, channelPrices, listWeeks, marketCheck, seasonYear, pricingSettings, weekMonth } from '../../shared/pricing.js';
 import { marketAdvice, weekMarket } from '../../shared/market.js';
 import { marketCard } from './market.js';
 
@@ -21,8 +21,6 @@ const CH_LABEL = { diretto: 'Diretto', airbnb: 'Airbnb', booking: 'Booking' };
 const pctText = (bp) => `${(bp / 100).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`;
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const round10 = (c) => Math.round(c / 1000) * 1000;
-/** "+8%" / "−12%" / "in linea": il tuo prezzo Airbnb rispetto alla mediana delle case simili libere. */
-const mkDiff = (mine, med) => { const p = Math.round(((mine - med) / med) * 100); return Math.abs(p) < 3 ? 'in linea' : `${p > 0 ? '+' : '−'}${Math.abs(p)}%`; };
 
 /** "sab 5 → sab 12 giu" */
 function weekLabel(ws) {
@@ -45,10 +43,12 @@ export function renderPricing(ctx, { tabs } = {}) {
   for (const w of list.weeks) {
     w.market = weekMarket(d.marketPrices || [], d.marketComps || [], house.id, w.ws);
     if (!w.market || w.ws <= ui.today || w.sold > 0) continue;
-    const adv = marketAdvice(w.market, { myAirbnbWeek: w.prices && w.prices.airbnb ? w.prices.airbnb.week : null, net: w.net, daysToArrival: daysBetween(ui.today, w.ws) });
+    const adv = marketAdvice(w.market, { myAirbnbWeek: w.prices && w.prices.airbnb ? w.prices.airbnb.guestWeek : null, net: w.net });
     if (!adv) continue;
     const reason = { text: `Mercato: ${adv.text}`, pct: adv.target ? adv.pct : 0 };
-    if (w.suggestion && !w.suggestion.missing) w.suggestion = { ...w.suggestion, reasons: [...w.suggestion.reasons, { ...reason, pct: 0 }] };
+    // Il mercato dice di scendere: vince su un consiglio di alzare; se tutti e due dicono di scendere, il più basso.
+    if (w.suggestion && !w.suggestion.missing && adv.target && adv.pct < 0 && adv.target < w.suggestion.target) w.suggestion = { target: adv.target, pct: adv.pct, reasons: [reason], missing: false };
+    else if (w.suggestion && !w.suggestion.missing) w.suggestion = { ...w.suggestion, reasons: [...w.suggestion.reasons, { ...reason, pct: 0 }] };
     else if (!w.suggestion) w.suggestion = adv.target ? { target: adv.target, pct: adv.pct, reasons: [reason], missing: false } : { target: null, pct: 0, reasons: [reason], missing: false };
   }
 
@@ -65,7 +65,7 @@ export function renderPricing(ctx, { tabs } = {}) {
   /* ------------------------------ Testata ------------------------------ */
   const head = h('div', { class: 'page-head' },
     h('div', null, h('h1', { text: 'Listino' }),
-      h('div', { class: 'sub', text: 'Scrivi quanto vuoi in tasca per ogni settimana: i prezzi per diretto, Airbnb e Booking si calcolano da soli.' })),
+      h('div', { class: 'sub', text: 'Scrivi il prezzo diretto di ogni settimana: Airbnb e Booking si calcolano da soli.' })),
     h('div', { class: 'btn-row' }, ctx.syncChip()));
 
   const yearNav = h('div', { class: 'pl-year', attrs: { role: 'group', 'aria-label': 'Stagione' } },
@@ -107,11 +107,11 @@ export function renderPricing(ctx, { tabs } = {}) {
       h('div', { class: 'pl-sug-main' },
         h('a', { class: 'pl-sug-week', href: `#pl-${w.ws}`, text: weekLabel(w.ws), onClick: (e) => { e.preventDefault(); focusWeek(w.ws); } }),
         s.target === null ? null : h('div', { class: 'pl-sug-price' },
-          s.missing ? h('span', { text: `Proposto ${fmtEuro(s.target)} in tasca` })
+          s.missing ? h('span', { text: `Prezzo diretto proposto: ${fmtEuro(s.target)}` })
             : [h('span', { class: 'muted', text: fmtEuro(w.net) }), h('span', { text: ' → ' }), h('strong', { text: fmtEuro(s.target) }),
               h('span', { class: ['tag', s.pct > 0 ? 'ok' : 'warn'], text: `${s.pct > 0 ? '+' : '−'}${Math.abs(s.pct)}%` })]),
         h('ul', { class: 'pl-why' }, s.reasons.map((r) => h('li', { text: r.pct ? `${r.text}: ${r.pct > 0 ? '+' : '−'}${Math.abs(r.pct)}%` : r.text })))),
-      isAdmin && s.target !== null ? h('button', { class: 'btn small', type: 'button', text: 'Usa questo', onClick: () => save({ [w.ws]: s.target }, `${weekLabel(w.ws)}: ${fmtEuro(s.target)} in tasca`) }) : null);
+      isAdmin && s.target !== null ? h('button', { class: 'btn small', type: 'button', text: 'Usa questo', onClick: () => save({ [w.ws]: s.target }, `${weekLabel(w.ws)}: ${fmtEuro(s.target)} in diretta`) }) : null);
   }
 
   function focusWeek(ws) {
@@ -127,7 +127,7 @@ export function renderPricing(ctx, { tabs } = {}) {
   if (isAdmin) {
     const lyList = listWeeks(d.prices, house.id, year - 1);
     // Anno scorso: dal listino se c'era, altrimenti da quanto incassato; se manca, due anni fa.
-    const fromLy = (w) => lyList[addDays(w.ws, -364)] || (w.ly ? w.ly.net : w.ly2 ? w.ly2.net : null);
+    const fromLy = (w) => lyList[addDays(w.ws, -364)] || (w.ly ? w.ly.direct : w.ly2 ? w.ly2.direct : null);
     const copyPct = h('input', { class: 'input pl-pct', inputmode: 'numeric', value: '0', attrs: { 'aria-label': 'Percentuale da aggiungere all’anno scorso' } });
     const copyAll = h('input', { type: 'checkbox' });
     const months = [];
@@ -182,7 +182,7 @@ export function renderPricing(ctx, { tabs } = {}) {
       h('div', { class: 'card-pad stack pl-tools-body' },
         h('div', { class: 'stack acc-tight' },
           h('h3', { text: 'Parti dall’anno scorso' }),
-          h('p', { class: 'muted small', text: 'Per ogni settimana il netto dell’anno scorso (dal listino, se c’era, altrimenti da quanto hai incassato; se manca, quello di due anni fa), più la percentuale che scegli.' }),
+          h('p', { class: 'muted small', text: 'Per ogni settimana il prezzo diretto dell’anno scorso (dal listino, se c’era, altrimenti dalle prenotazioni; se manca, quello di due anni fa), più la percentuale che scegli.' }),
           h('div', { class: 'pl-tool-row' },
             h('label', { class: 'pl-inline' }, h('span', { text: 'Aggiungi %' }), copyPct),
             h('label', { class: 'pl-check' }, copyAll, h('span', { text: 'anche le settimane già compilate' })),
@@ -203,9 +203,9 @@ export function renderPricing(ctx, { tabs } = {}) {
     const shown = typing.has(key) ? typing.get(key) : centsToInput(w.net ?? 0);
     let input = null;
     if (isAdmin) {
-      input = h('input', { class: 'input pl-net', inputmode: 'decimal', value: shown, placeholder: w.ly ? centsToInput(round10(w.ly.net)) : '–',
-        dataset: { key: `pl-${w.ws}` }, attrs: { 'aria-label': `In tasca per la settimana ${weekLabel(w.ws)}` },
-        onInput: (e) => { typing.set(key, e.target.value); setFieldError(input, ''); },
+      input = h('input', { class: 'input pl-net', inputmode: 'decimal', value: shown, placeholder: w.ly ? centsToInput(round10(w.ly.direct)) : '–',
+        dataset: { key: `pl-${w.ws}` }, attrs: { 'aria-label': `Prezzo diretto della settimana ${weekLabel(w.ws)}` },
+        onInput: (e) => { typing.set(key, e.target.value); setFieldError(input, ''); drawPrices(parseEuro(e.target.value)); },
         onKeydown: (e) => { if (e.key === 'Enter') e.target.blur(); },
         onChange: async (e) => {
           const raw = String(e.target.value).trim();
@@ -215,32 +215,51 @@ export function renderPricing(ctx, { tabs } = {}) {
           await save({ [w.ws]: c });
         } });
     }
-    const vsLy = w.net && w.ly ? Math.round(((w.net - w.ly.net) / w.ly.net) * 100) : null;
-    const lyText = w.ly ? fmtEuro(round10(w.ly.net)) : '—';
-    const lySub = w.ly ? [w.ly.nights < 7 ? `${w.ly.nights} notti su 7` : null, w.ly2 ? `2 anni fa ${fmtEuro(round10(w.ly2.net))}` : null].filter(Boolean).join(' · ') : (w.ly2 ? `2 anni fa ${fmtEuro(round10(w.ly2.net))}` : '');
-    const priceCells = ['diretto', 'airbnb', 'booking'].map((ch) => {
-      const p = w.prices && w.prices[ch];
-      return h('div', { class: ['pl-price', ch] },
-        h('span', { class: 'pl-ch' }, h('span', { class: ['acc-key', ch] }), CH_LABEL[ch]),
-        p ? h('strong', { class: 'pl-night', text: `${fmtEuro(p.night)}` }) : h('span', { class: 'muted', text: '—' }),
-        p ? h('span', { class: 'pl-week muted', text: p.discount ? `con lo sconto ${p.discount}% l’ospite paga ${fmtEuro(p.guestNight)}` : `${fmtEuro(p.week)} a settimana` }) : null);
-    });
+    const vsLy = w.net && w.ly ? Math.round(((w.net - w.ly.direct) / w.ly.direct) * 100) : null;
+    // Anno scorso con lo stesso metro del prezzo diretto (così la percentuale torna); sotto, quanto è rimasto in tasca dai portali.
+    const lyText = w.ly ? fmtEuro(round10(w.ly.direct)) : '—';
+    const lySub = [w.ly && round10(w.ly.net) !== round10(w.ly.direct) ? `in tasca ${fmtEuro(round10(w.ly.net))}` : null,
+      w.ly && w.ly.nights < 7 ? `${w.ly.nights} notti su 7` : null, w.ly2 ? `2 anni fa ${fmtEuro(round10(w.ly2.direct))}` : null].filter(Boolean).join(' · ');
+    // Prezzi dei canali e indicazione rispetto alle case simili: si ridisegnano mentre si scrive.
+    const cells = h('div', { class: 'pl-cells' });
+    const check = h('div', { class: 'pl-check-mk', attrs: { 'aria-live': 'polite' } });
+    function drawPrices(cents) {
+      const p3 = cents > 0 ? channelPrices(cents, { acc: list.acc, date: w.ws, discounts: settings.discounts, share: settings.portal_guest_share }) : {};
+      cells.replaceChildren(...['diretto', 'airbnb', 'booking'].map((ch) => {
+        const p = p3[ch];
+        return h('div', { class: ['pl-price', ch] },
+          h('span', { class: 'pl-ch' }, h('span', { class: ['acc-key', ch] }), CH_LABEL[ch]),
+          p ? h('strong', { class: 'pl-night', text: fmtEuro(p.night) }) : h('span', { class: 'muted', text: '—' }),
+          p ? h('span', { class: 'pl-week muted', text: p.discount ? `con lo sconto ${p.discount}% l’ospite paga ${fmtEuro(p.guestNight)}` : `${fmtEuro(p.week)} a settimana` }) : null,
+          p ? h('span', { class: 'pl-week', text: `in tasca ${fmtEuro(Math.round(p.keepWeek / 100) * 100)}` }) : null);
+      }));
+      const c = w.ws > ui.today && p3.airbnb ? marketCheck(w.market, { airbnbGuestWeek: p3.airbnb.guestWeek, acc: list.acc, date: w.ws, share: settings.portal_guest_share }) : null;
+      check.hidden = !c;
+      if (!c) { check.replaceChildren(); return; }
+      const TXT = {
+        alto: ['warn', 'Troppo alto', `Su Airbnb sei il ${c.diff}% sopra le case simili. Per allinearti: diretta a ${fmtEuro(c.alignDirect)}.`],
+        linea: ['ok', 'In linea', 'Il tuo prezzo Airbnb è vicino a quello delle case simili.'],
+        basso: ['neutral', 'Puoi alzare', `Su Airbnb sei il ${-c.diff}% sotto le case simili. Alla pari: diretta a ${fmtEuro(c.alignDirect)}.`],
+        pochi: ['neutral', 'Pochi dati', 'Troppo poche case simili libere per un confronto.'],
+      }[c.level];
+      check.replaceChildren(h('span', { class: ['tag', TXT[0]], text: TXT[1] }), h('span', { class: 'small', text: TXT[2] }));
+    }
+    drawPrices(typing.has(key) ? parseEuro(shown) : w.net);
     const s = w.suggestion;
     return h('div', { class: ['pl-row', s && 'has-sug'], id: `pl-${w.ws}` },
       h('div', { class: 'pl-when' }, h('strong', { text: weekLabel(w.ws) }),
-        s ? h('span', { class: ['tag', s.missing ? 'neutral' : s.pct > 0 ? 'ok' : 'warn'], text: s.missing ? 'Manca il prezzo' : `Suggerito ${fmtEuro(s.target)}` }) : null),
+        s ? h('span', { class: ['tag', s.missing || s.target === null ? 'neutral' : s.pct > 0 ? 'ok' : 'warn'], text: s.missing ? 'Manca il prezzo' : s.target === null ? 'Da valutare' : `Suggerito ${fmtEuro(s.target)}` }) : null),
       h('div', { class: 'pl-ly' }, h('span', { class: 'pl-cap', text: 'Anno scorso' }), h('span', { class: 'pl-ly-val', text: lyText }), lySub ? h('span', { class: 'muted small', text: lySub }) : null,
         // Mercato delle case simili su Airbnb: prezzo per l'ospite a notte (come le caselle "a notte") e a settimana,
         // da confrontare con il TUO prezzo Airbnb (Mattia, 02/12: altrimenti ci si confonde con diretto e settimana).
         w.market ? h('span', { class: 'pl-mk small' }, h('span', { class: 'pl-mk-label', text: 'Mercato Airbnb ' }),
           w.market.median ? `${fmtEuro(Math.round(w.market.median / 7 / 100) * 100)} a notte (${fmtEuro(Math.round(w.market.median / 1000) * 1000)} a settimana) · ` : '',
-          h('span', { class: w.market.takenPct >= 70 ? 'ok-text' : w.market.takenPct <= 30 ? 'warn-text' : null, text: `${w.market.taken}/${w.market.checked} prenotate` }),
-          w.market.median && w.prices && w.prices.airbnb ? h('span', { class: 'muted', text: ` · il tuo Airbnb: ${mkDiff(w.prices.airbnb.week, w.market.median)}` }) : null) : null),
-      h('div', { class: 'pl-mine field' }, h('span', { class: 'pl-cap', text: 'In tasca (settimana)' }),
+          h('span', { class: w.market.takenPct >= 70 ? 'ok-text' : w.market.takenPct <= 30 ? 'warn-text' : null, text: `${w.market.taken}/${w.market.checked} prenotate` })) : null),
+      h('div', { class: 'pl-mine field' }, h('span', { class: 'pl-cap', text: 'Prezzo diretto (settimana)' }),
         isAdmin ? h('div', { class: 'pl-net-wrap' }, input, h('span', { class: 'pl-eur', text: '€' })) : h('strong', { text: w.net ? fmtEuro(w.net) : '—' }),
         vsLy !== null ? h('span', { class: ['small', vsLy > 0 ? 'ok-text' : vsLy < 0 ? 'warn-text' : 'muted'], text: vsLy === 0 ? 'come l’anno scorso' : `${vsLy > 0 ? '+' : '−'}${Math.abs(vsLy)}% sull’anno scorso` }) : null,
         h('div', { class: 'err', hidden: true })),
-      h('div', { class: 'pl-prices' }, h('span', { class: 'pl-cap pl-prices-cap', text: 'Prezzo da mettere, a notte' }), priceCells));
+      h('div', { class: 'pl-prices' }, h('span', { class: 'pl-cap', text: 'Prezzo da mettere, a notte' }), cells, check));
   }
 
   // Commissioni valide all'inizio della stagione (quelle della contabilità).
@@ -250,17 +269,17 @@ export function renderPricing(ctx, { tabs } = {}) {
   const howCard = h('section', { class: 'card card-pad stack pl-how' },
     h('h2', { text: 'Come si calcola' }),
     h('ul', { class: 'quote-why' },
-      h('li', { text: `Diretto: niente commissione, solo la cedolare (${pctText(list.acc.cedolare_bp)}).` }),
-      h('li', { text: `Airbnb: commissione ${commission('airbnb')} (IVA compresa) più la cedolare.${disc.airbnb ? ` Sconto attivo ${disc.airbnb}%: il prezzo da inserire è più alto, dopo lo sconto torna giusto.` : ''}` }),
-      h('li', { text: `Booking: commissione ${commission('booking')} più la cedolare.${disc.booking ? ` Sconto attivo ${disc.booking}%: il prezzo da inserire è più alto, dopo lo sconto torna giusto.` : ''}` }),
-      h('li', { text: 'Il prezzo a notte è arrotondato all’euro in su: in tasca non resta mai meno di quanto hai scritto.' })),
-    h('p', { class: 'muted small', text: `Le percentuali sono quelle di Impostazioni → Case → Contabilità: se le cambi lì, cambia anche il listino. Settimane da ${WEEKDAYS[settings.week_start]}; regole dei suggerimenti in Impostazioni → Case → Listino.` }));
+      h('li', { text: 'Anno scorso: le prenotazioni dai portali sono riportate alla diretta corrispondente, con la commissione di allora; sotto, quanto ti è rimasto in tasca.' }),
+      h('li', { text: 'Diretto: quello che scrivi è tutto in tasca. La cedolare non è compresa: la paghi a parte.' }),
+      h('li', { text: `Airbnb e Booking: al prezzo diretto si aggiunge il ${settings.portal_guest_share}% della loro commissione (Airbnb ${commission('airbnb')} IVA compresa, Booking ${commission('booking')}). In tasca resta il prezzo meno commissione e cedolare (${pctText(list.acc.cedolare_bp)}).${disc.airbnb ? ` Sconto attivo ${disc.airbnb}%: su Airbnb il prezzo da inserire è più alto, dopo lo sconto torna giusto.` : ''}${disc.booking ? ` Sconto attivo su Booking ${disc.booking}%: il prezzo da inserire è più alto, dopo lo sconto torna giusto.` : ''}` }),
+      h('li', { text: 'Il prezzo a notte dei portali è arrotondato all’euro in su. L’avviso confronta il tuo prezzo Airbnb con le case simili ancora libere: oltre il 10% sopra è «Troppo alto».' })),
+    h('p', { class: 'muted small', text: `Le percentuali sono quelle di Impostazioni → Case → Contabilità: se le cambi lì, cambia anche il listino. La quota a carico dell’ospite si cambia in Impostazioni → Case → Listino. Settimane da ${WEEKDAYS[settings.week_start]}; regole dei suggerimenti in Impostazioni → Case → Listino.` }));
 
   const page = h('div', { vars: houseVars(house) }, head, tabs || null, switches,
     h('div', { class: 'stack pl-top' }, paceCard, sugCard, marketCard(ctx, house), tools),
     h('section', { class: 'card pl-list', attrs: { 'aria-label': `Settimane della stagione ${year}` } },
       h('div', { class: 'pl-row pl-head', attrs: { 'aria-hidden': 'true' } },
-        h('span', { text: 'Settimana' }), h('span', { text: 'Anno scorso (in tasca)' }), h('span', { text: 'In tasca' }), h('span', { text: 'Prezzo da mettere, a notte' })),
+        h('span', { text: 'Settimana' }), h('span', { text: 'Anno scorso (in diretta)' }), h('span', { text: 'Prezzo diretto' }), h('span', { text: 'Prezzo da mettere, a notte' })),
       rows),
     howCard);
   return page;

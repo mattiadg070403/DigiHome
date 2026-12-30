@@ -42,7 +42,7 @@ export class ApiError extends Error {
 const noStorage = { read: () => [], write: () => {} };
 
 export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => crypto.randomUUID(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(),
-  storage = typeof localStorage === 'undefined' ? noStorage : deviceStorage } = {}) {
+  storage = typeof localStorage === 'undefined' ? noStorage : deviceStorage, wasUsed = () => false } = {}) {
   let data = { ...EMPTY };
   let maxSeenRev = -1;
   let loadSeq = 0;
@@ -54,6 +54,9 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
   const listeners = new Set();
   let lastSync = 0;
   let staleRetries = 0;
+  // App bloccata dal PIN: finché non si sblocca non parte nessuna richiesta di dati e la coda resta ferma.
+  let locked = false;
+  let lockInfo = { admin: false, canReset: false };
 
   // Modifiche rimaste sul dispositivo da un altro utente (dispositivo condiviso): non si mandano a nome di chi
   // è entrato adesso; restano lì per quando rientra chi le ha fatte.
@@ -82,6 +85,21 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
     emit('status');
   }
 
+  function lock(extra) {
+    if (extra) lockInfo = { admin: Boolean(extra.admin), canReset: Boolean(extra.canReset) };
+    else lockInfo = { admin: Boolean(data.me && data.me.role === 'admin'), canReset: false };
+    locked = true;
+    setStatus({ state: 'locked', message: 'App bloccata' });
+  }
+
+  /** Dopo il PIN giusto: riparte la coda e si ricaricano i dati. */
+  function unlocked() {
+    locked = false;
+    setStatus({ state: queue.length ? 'saving' : 'loading', message: '', failedOp: null });
+    if (queue.length) pump();
+    return load({ force: true });
+  }
+
   async function request(path, { method = 'GET', body, timeout = TIMEOUT_MS } = {}) {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeout) : null;
@@ -89,7 +107,8 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
     try {
       res = await fetchImpl(path, {
         method,
-        headers: body ? { 'Content-Type': 'application/json' } : {},
+        // X-Attivo: qualcuno ha toccato l'app dall'ultima richiesta (allunga i 20 minuti del PIN).
+        headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(wasUsed() ? { 'X-Attivo': '1' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         credentials: 'same-origin',
         cache: 'no-store',
@@ -113,6 +132,7 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
       // Una risposta non JSON di solito è la pagina di accesso di Cloudflare: sessione scaduta.
       throw new ApiError(res.status === 200 ? 401 : res.status, { code: 'auth', message: 'Sessione scaduta: ricarica la pagina per accedere di nuovo.' });
     }
+    if (res.status === 423 && parsed && parsed.code === 'pin') lock(parsed);
     if (!res.ok || !parsed || parsed.ok === false) throw new ApiError(res.status, parsed);
     return parsed;
   }
@@ -137,19 +157,21 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
    * vengono scartate. Restituisce true se i dati sono cambiati.
    */
   async function load({ force = false } = {}) {
+    if (locked) return false;
     const seq = ++loadSeq;
     const known = !force && data.rev >= 0 ? `?rev=${data.rev}` : '';
     let res;
     try {
       res = await request(`/api/state${known}`);
     } catch (e) {
-      if (seq === loadSeq) {
+      if (seq === loadSeq && !locked) {
         if (e.code === 'auth' || e.status === 401 || e.status === 403) setStatus({ state: 'auth', message: e.message });
         else if (status.state !== 'error') setStatus({ state: data.rev < 0 ? 'offline-start' : 'offline', message: e.message });
       }
       return false;
     }
-    info = { version: res.version, env: res.env, demo: Boolean(res.demo), calendarBase: res.calendarBase || null, secretReady: Boolean(res.secretReady), apifyReady: Boolean(res.apifyReady), formBase: res.formBase || null, formBases: res.formBases || {} };
+    if (locked) return false; // bloccata mentre la risposta era in viaggio
+    info = { pinSet: Boolean(res.pinSet), version: res.version, env: res.env, demo: Boolean(res.demo), calendarBase: res.calendarBase || null, secretReady: Boolean(res.secretReady), apifyReady: Boolean(res.apifyReady), formBase: res.formBase || null, formBases: res.formBases || {} };
     lastSync = now();
     if (seq < appliedSeq) return false;
     appliedSeq = seq;
@@ -196,7 +218,7 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
   }
 
   async function pump() {
-    if (running) return;
+    if (running || locked) return;
     running = true;
     try {
       while (queue.length) {
@@ -219,6 +241,11 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
         if (error && (error.status === 0 || error.status >= 500)) {
           // Rete assente o server non raggiungibile: la modifica resta in attesa, con lo stesso codice.
           setStatus({ state: 'error', message: 'Modifica non ancora salvata: connessione assente.', failedOp: op });
+          running = false;
+          return;
+        }
+        if (error && error.code === 'pin') {
+          // App bloccata: la modifica resta in attesa e riparte dopo il PIN.
           running = false;
           return;
         }
@@ -304,6 +331,7 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
 
   /** Riprova la modifica rimasta in attesa (pulsante "Riprova"). */
   function retry() {
+    if (locked) return;
     if (queue.length) {
       setStatus({ state: 'saving', message: '', failedOp: null });
       pump();
@@ -320,6 +348,10 @@ export function createStore({ fetchImpl = (...a) => fetch(...a), newId = () => c
     get data() { return data; },
     get status() { return status; },
     get info() { return info; },
+    get locked() { return locked; },
+    get lockInfo() { return lockInfo; },
+    lock,
+    unlocked,
     get pending() { return queue.length; },
     get lastSync() { return lastSync; },
     load,

@@ -6,8 +6,8 @@ import { fmtEuro } from './money.js';
 
 /** Dati fissi delle case per il messaggio (indirizzo per Google Maps e guida digitale online dal 25/11/2026). */
 export const HOUSE_INFO = {
-  'faro-blu': { address: 'Via Antonio Rosmini n. 5, Gallipoli', maps: 'Via Antonio Rosmini 5 Gallipoli', guide: 'https://guidaospiti.faroblugallipoli.it' },
-  'isola-bella': { address: 'Via Antonio Rosmini n. 5, Gallipoli', maps: 'Via Antonio Rosmini 5 Gallipoli', guide: 'https://guidaospiti.isolabellagallipoli.it' },
+  'faro-blu': { address: 'Via Antonio Rosmini n. 5, Gallipoli', maps: 'Via Antonio Rosmini 5 Gallipoli', guide: 'https://guidaospiti.faroblugallipoli.it', site: 'https://faroblugallipoli.it' },
+  'isola-bella': { address: 'Via Antonio Rosmini n. 5, Gallipoli', maps: 'Via Antonio Rosmini 5 Gallipoli', guide: 'https://guidaospiti.isolabellagallipoli.it', site: 'https://isolabellagallipoli.it' },
 };
 
 export const mapsLink = (q) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q).replace(/%20/g, '+')}`;

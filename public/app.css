@@ -782,3 +782,20 @@ hr.soft { border: 0; border-top: 1px solid var(--line-soft); margin: 2px 0; widt
 /* Messaggio per l'ospite (scheda prenotazione) */
 .welcome-text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--field, #FBF9F5); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 15px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
 
+/* PIN dell'app e password in comune */
+html.is-locked { overflow: hidden; }
+dialog.pin-lock { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: var(--bg, #E9E5DD); color: var(--ink); overflow: auto; }
+dialog.pin-lock::backdrop { background: #E9E5DD; }
+.pin-box { box-sizing: border-box; min-height: 100%; max-width: 340px; margin: 0 auto; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
+.pin-box h1, .pin-box p { margin: 0; }
+.pin-box .pin-input { width: 100%; min-height: 60px; font-size: 30px; letter-spacing: .4em; padding-left: calc(12px + .4em); text-align: center; }
+.pin-input { -webkit-text-security: disc; font-variant-numeric: tabular-nums; }
+.pin-label { width: 100%; display: flex; flex-direction: column; gap: 6px; font-weight: 600; text-align: left; }
+.pin-err { min-height: 1.4em; color: #A3341F; font-weight: 600; }
+.acc-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.acc-row .row-main { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.acc-user { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+.acc-secret { font-family: ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ink-2); }
+.acc-secret.on { color: var(--ink); font-weight: 650; user-select: text; -webkit-user-select: text; }
+.acc-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.acc-events { margin: 10px 0 0; padding-left: 18px; }

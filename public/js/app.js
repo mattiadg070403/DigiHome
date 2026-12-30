@@ -19,6 +19,8 @@ import { renderSettings } from './views/settings.js';
 import { renderArchive } from './views/archive.js';
 import { renderQuote } from './views/quote.js';
 import { renderAccounting } from './views/accounting.js';
+import { forgetAccounts, renderAccounts } from './views/accounts.js';
+import { createIdle, createLock } from './lock.js';
 
 const REFRESH_MS = 30000;
 
@@ -36,7 +38,29 @@ function writePref(key, value) {
   try { localStorage.setItem(key, value); } catch { /* preferenza non salvata: nessun problema */ }
 }
 
-const store = createStore();
+// PIN dell'app: 20 minuti senza toccarla e si blocca (il server controlla per conto suo).
+const idle = createIdle({ onIdle: () => lockNow() });
+const store = createStore({ wasUsed: () => idle.take() });
+let started = false;
+const lockScreen = createLock({ store, onUnlocked: () => { idle.touch(); store.unlocked().then(start); } });
+for (const type of ['pointerdown', 'keydown', 'touchmove', 'wheel', 'input']) {
+  document.addEventListener(type, () => { if (!store.locked) idle.touch(); }, { passive: true, capture: true });
+}
+/** Blocca subito: copre lo schermo e chiude l'accesso anche sul server. */
+function lockNow() {
+  if (store.locked || !store.info.pinSet) return;
+  store.request('/api/pin/lock', { method: 'POST', body: {} }).catch(() => {}); // senza rete scade comunque da solo
+  store.lock();
+}
+/** Dopo i primi dati (e il PIN): riparte quello che era rimasto in sospeso sul dispositivo. */
+function start() {
+  if (started || !store.data.me) return;
+  started = true;
+  const n = store.resume();
+  if (n) toast(`${n === 1 ? 'Una modifica rimasta in sospeso viene salvata ora' : `${n} modifiche rimaste in sospeso vengono salvate ora`}.`);
+  const lost = store.resume.discarded || 0;
+  if (lost) toast(`${lost === 1 ? 'Una modifica fatta' : `${lost} modifiche fatte`} senza connessione più di 3 giorni fa non ${lost === 1 ? 'è stata salvata' : 'sono state salvate'}: controlla e rifalle se servono.`, { bad: true });
+}
 
 const ui = {
   route: { name: 'today', params: {} },
@@ -56,6 +80,7 @@ function parseRoute() {
   const parts = (location.hash.replace(/^#\/?/, '') || 'oggi').split('/').map(decodeURIComponent);
   if (parts[0] === 'prenotazioni') return { name: 'bookings', params: {} };
   if (parts[0] === 'impostazioni') return { name: 'settings', params: {} };
+  if (parts[0] === 'password') return { name: 'accounts', params: {} };
   if (parts[0] === 'preventivo') return { name: 'quote', params: { tab: parts[1] === 'listino' ? 'listino' : 'preventivo' } };
   if (parts[0] === 'contabilita') return { name: 'accounting', params: {} };
   if (parts[0] === 'archivio') return { name: 'archive', params: { tab: parts[1] || null, house: parts[2] || null } };
@@ -143,6 +168,7 @@ function buildChip() {
     'offline-start': 'Senza connessione',
     error: s.message || 'Modifica non salvata',
     auth: 'Sessione scaduta',
+    locked: 'App bloccata',
   };
   const state = s.state === 'offline-start' ? 'offline' : s.state;
   const chip = h('div', { class: 'sync', dataset: { state }, attrs: { role: 'status', 'aria-live': 'polite' } },
@@ -190,7 +216,7 @@ function buildShell() {
 }
 
 function updateShell() {
-  const current = ui.route.name === 'detail' || ui.route.name === 'flow' ? 'bookings' : ui.route.name;
+  const current = ui.route.name === 'detail' || ui.route.name === 'flow' ? 'bookings' : ui.route.name === 'accounts' ? 'settings' : ui.route.name;
   for (const a of document.querySelectorAll('[data-nav]')) {
     if (a.dataset.nav === current) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
@@ -219,7 +245,7 @@ function overdueKey() {
     .map((b) => b.id).sort().join(',');
 }
 
-const ctx = { store, ui, go, setHouse, toast, act, syncChip, clock, render: () => render() };
+const ctx = { store, ui, go, setHouse, toast, act, syncChip, clock, lockNow, render: () => render() };
 
 /** Ricorda il campo in cui si sta scrivendo, per rimetterlo a posto dopo il ridisegno. */
 function captureFocus() {
@@ -241,11 +267,12 @@ function render() {
   ui.today = todayRome();
   ui.now = timeRome();
   ui.route = parseRoute();
+  if (ui.route.name !== 'accounts') forgetAccounts();
   updateShell();
   const d = store.data;
   if (!d.me) {
     const s = store.status;
-    const msg = s.state === 'auth' ? s.message
+    const msg = s.state === 'auth' ? s.message : s.state === 'locked' ? 'App bloccata.'
       : s.state === 'offline-start' ? 'Connessione assente. Il gestionale riproverà da solo.'
         : 'Caricamento…';
     shell.view.replaceChildren(h('div', { class: 'loading-screen' }, h('p', { text: msg }),
@@ -260,6 +287,7 @@ function render() {
     case 'bookings': node = renderBookings(ctx); break;
     case 'detail': node = renderDetail(ctx, ui.route.params.id); break;
     case 'flow': node = renderFlow(ctx, ui.route.params.id, ui.route.params.flow); break;
+    case 'accounts': node = renderAccounts(ctx); break;
     case 'settings': node = renderSettings(ctx); break;
     case 'archive': node = renderArchive(ctx); break;
     case 'quote': node = renderQuote(ctx); break;
@@ -287,7 +315,8 @@ store.subscribe((kind) => {
     refreshChips();
     if (shell) updateShell();
     const st = store.status.state;
-    const needsPage = !store.data.me || st === 'auth' || lastStatus === 'auth';
+    if (st === 'locked' && store.locked && !lockScreen.shown) { lockScreen.show(); forgetAccounts(); }
+    const needsPage = !store.data.me || st === 'auth' || lastStatus === 'auth' || (ui.route.name === 'accounts' && (st === 'locked' || lastStatus === 'locked'));
     lastStatus = st;
     if (!needsPage) return;
   }
@@ -300,9 +329,10 @@ store.subscribe((kind) => {
 // Non azzera mai la schermata: aggiorna i dati e ridisegna mantenendo campi, posizione e finestre aperte.
 // Se una modifica è ferma per la rete, si riprova da sola appena possibile.
 const tryAgainIfStuck = () => { if (store.status.state === 'error' && navigator.onLine !== false) store.retry(); };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { tryAgainIfStuck(); store.load(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { idle.check(); tryAgainIfStuck(); store.load(); } });
 window.addEventListener('online', () => store.retry());
-window.addEventListener('pageshow', (e) => { if (e.persisted) store.load(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted) { idle.check(); store.load(); } });
+setInterval(() => idle.check(), 10000);
 setInterval(() => { if (document.visibilityState === 'visible') { tryAgainIfStuck(); store.load(); } }, REFRESH_MS);
 // Aperta senza connessione (es. iPad appena acceso, rete non ancora pronta): si riprova ogni 5 secondi, non ogni 30.
 setInterval(() => { if (store.status.state === 'offline-start' && document.visibilityState === 'visible') store.load(); }, 5000);
@@ -354,9 +384,6 @@ window.addEventListener('unhandledrejection', (e) => { if (!(e.reason && e.reaso
 buildShell();
 lastRoute = location.hash;
 render();
-store.load({ force: true }).then(() => {
-  const n = store.resume();
-  if (n) toast(`${n === 1 ? 'Una modifica rimasta in sospeso viene salvata ora' : `${n} modifiche rimaste in sospeso vengono salvate ora`}.`);
-  const lost = store.resume.discarded || 0;
-  if (lost) toast(`${lost === 1 ? 'Una modifica fatta' : `${lost} modifiche fatte`} senza connessione più di 3 giorni fa non ${lost === 1 ? 'è stata salvata' : 'sono state salvate'}: controlla e rifalle se servono.`, { bad: true });
-});
+store.load({ force: true }).then(start);
+// Se all'avvio mancava la rete, i dati arrivano dopo: si riparte da lì.
+store.subscribe((kind) => { if (kind === 'data') start(); });

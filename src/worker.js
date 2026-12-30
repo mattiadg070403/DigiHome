@@ -8,6 +8,8 @@ import { checkConnection, docTypes, fetchReceipt, placesStats, purgeStaleDocs, r
 import { dmsFile } from './dms.js';
 import './guest-form.js';
 import { hasSecret } from './secrets.js';
+import { CLEAR_COOKIE, lock, pinGate, setPin, unlock } from './pin.js';
+import { deleteAccount, listAccounts, revealAccount, saveAccount } from './accounts.js';
 
 /**
  * Indirizzo del modulo per gli ospiti casa per casa (dominio della casa, es. registrazione.faroblugallipoli.it):
@@ -49,15 +51,40 @@ async function readJson(request, max = MAX_BODY) {
   }
 }
 
+/** PIN dell'app: aprire, chiudere, scegliere o cambiare. */
+async function handlePin(request, env, url, { user, issuedAt }) {
+  if (request.method !== 'POST') return fail(405, 'method', 'Metodo non consentito.');
+  if (!sameOrigin(request, url)) return fail(403, 'origin', 'Richiesta non consentita.');
+  try {
+    const body = (await readJson(request)) || {};
+    const path = url.pathname;
+    if (path === '/api/pin/unlock') return json({ ok: true }, { headers: { 'Set-Cookie': await unlock(env.DB, env, user, body.pin) } });
+    if (path === '/api/pin/lock') {
+      await lock(env.DB, request);
+      return json({ ok: true }, { headers: { 'Set-Cookie': CLEAR_COOKIE } });
+    }
+    if (path === '/api/pin/set') return json({ ok: true }, { headers: { 'Set-Cookie': await setPin(env.DB, env, user, body, { issuedAt }) } });
+  } catch (e) {
+    if (e instanceof OpError) return fail(e.status, e.code, e.message, e.extra);
+    throw e;
+  }
+  return fail(404, 'not_found', 'Indirizzo sconosciuto.');
+}
+
 async function handleApi(request, env, url) {
   const auth = await authenticate(request, env);
   if (auth.error) return fail(auth.status, 'auth', auth.error);
   const { user } = auth;
   const path = url.pathname;
 
+  // PIN dell'app: i suoi tre indirizzi si usano anche ad app bloccata; tutto il resto solo con il PIN aperto.
+  if (path.startsWith('/api/pin/')) return handlePin(request, env, url, auth);
+  const gate = await pinGate(env.DB, request, user, { issuedAt: auth.issuedAt });
+  if (!gate.open) return fail(423, 'pin', 'App bloccata: inserisci il PIN.', { admin: user.role === 'admin', canReset: gate.canReset });
+
   if (request.method === 'GET') {
     if (path === '/api/state') {
-      const info = { demo: env.ALLOW_DEMO === 'true', env: env.APP_ENV || 'prova', version: APP_VERSION, secretReady: hasSecret(env), apifyReady: apifyReady(env),
+      const info = { demo: env.ALLOW_DEMO === 'true', env: env.APP_ENV || 'prova', version: APP_VERSION, secretReady: hasSecret(env), pinSet: gate.required, apifyReady: apifyReady(env),
         calendarBase: /^(https:\/\/[a-z0-9.-]+|http:\/\/localhost:\d+)$/.test(env.CALENDAR_PUBLIC_URL || '') ? env.CALENDAR_PUBLIC_URL : null,
         formBase: /^(https:\/\/[a-z0-9.-]+|http:\/\/localhost:\d+)$/.test(env.OSPITI_PUBLIC_URL || '') ? env.OSPITI_PUBLIC_URL : null,
         formBases: formDomains(env),
@@ -87,6 +114,16 @@ async function handleApi(request, env, url) {
       if (year < 2020 || year > 2100) return fail(400, 'validation', 'Anno non valido.');
       return json({ ok: true, app: 'DigiHome', kind: 'ricevute', year, version: APP_VERSION, env: env.APP_ENV || 'prova',
         exported_at: new Date().toISOString(), alloggiati_receipts: await readReceiptsExport(env.DB, year) });
+    }
+    // Password in comune: elenco senza le password. Solo se il PIN dell'app è stato scelto.
+    if (path === '/api/accounts') {
+      if (!gate.required) return fail(409, 'pin_missing', 'Prima l’amministratore deve scegliere il PIN dell’app.');
+      try {
+        return json({ ok: true, ...(await listAccounts(env.DB, env, user)) });
+      } catch (e) {
+        if (e instanceof OpError) return fail(e.status, e.code, e.message, e.extra);
+        throw e;
+      }
     }
     const m = path.match(/^\/api\/bookings\/([A-Za-z0-9-]{8,64})\/history$/);
     if (m) return json({ ok: true, history: await readHistory(env.DB, m[1]) });
@@ -149,6 +186,14 @@ async function handleApi(request, env, url) {
         const body = await readJson(request);
         if (!body || !Object.hasOwn(GUEST_HANDLERS, body.type)) return fail(400, 'validation', 'Richiesta non valida.');
         return json(await runOp(env.DB, user, body), { headers: { 'Cache-Control': 'no-store' } });
+      }
+      if (path === '/api/accounts' || path === '/api/accounts/reveal' || path === '/api/accounts/delete') {
+        const body = (await readJson(request)) || {};
+        if (!gate.required) return fail(409, 'pin_missing', 'Prima l’amministratore deve scegliere il PIN dell’app.');
+        const result = path === '/api/accounts' ? await saveAccount(env.DB, env, user, body)
+          : path === '/api/accounts/reveal' ? await revealAccount(env.DB, env, user, body.id)
+            : await deleteAccount(env.DB, user, body.id);
+        return json({ ok: true, result });
       }
       if (path === '/api/alloggiati/credentials') {
         const body = await readJson(request);

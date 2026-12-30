@@ -16,32 +16,34 @@ import { marketSettingsDialog, marketSummary } from './market.js';
 import { accountingSettings, channelRule, effectiveBp } from '../../shared/accounting.js';
 import { alloggiatiSettingsDialog, alloggiatiSummary } from './questura.js';
 import { clearDraft } from '../drafts.js';
+import { pinInput } from '../lock.js';
 
 import { HOUSE_INFO } from '../../shared/welcome.js';
 
 const IMPORT_VISIBLE = false;
 
-// Guide digitali per gli ospiti (pagine pubbliche, online dal 25/11/2026): a portata di mano da Impostazioni (Mattia, 09/12).
-const GUIDE_LINKS = Object.fromEntries(Object.entries(HOUSE_INFO).map(([id, x]) => [id, x.guide]));
+// Siti e guide digitali per gli ospiti (pagine pubbliche): a portata di mano da Impostazioni (Mattia, 09/12 e 30/12).
+const LINKS = [['site', 'Sito'], ['guide', 'Guida per gli ospiti']];
 
-function guidesSection(ctx) {
-  const houses = ctx.store.data.houses.filter((x) => GUIDE_LINKS[x.id]);
+function linksSection(ctx) {
+  const houses = ctx.store.data.houses.filter((x) => HOUSE_INFO[x.id]);
   if (!houses.length) return null;
-  const copy = async (url, name) => {
-    try { await navigator.clipboard.writeText(url); ctx.toast(`Link della guida di ${name} copiato`); } catch { ctx.toast('Non riesco a copiare: tieni premuto sul link', { bad: true }); }
+  const copy = async (url, what) => {
+    try { await navigator.clipboard.writeText(url); ctx.toast(`Link copiato: ${what}`); } catch { ctx.toast('Non riesco a copiare: tieni premuto sul link', { bad: true }); }
   };
   return h('section', { class: 'card card-pad stack section' },
-    h('h2', { text: 'Guide per gli ospiti' }),
-    h('div', { class: 'rows guide-rows' }, houses.map((x) => {
-      const url = GUIDE_LINKS[x.id];
+    h('h2', { text: 'Siti e guide per gli ospiti' }),
+    h('div', { class: 'rows guide-rows' }, houses.flatMap((x) => LINKS.map(([key, label]) => {
+      const url = HOUSE_INFO[x.id][key];
+      const what = `${label} · ${x.name}`;
       return h('div', { class: 'row guide-row', vars: houseVars(x) },
         h('span', { class: 'row-main' },
-          h('span', { class: 'row-title', text: x.name }),
+          h('span', { class: 'row-title', text: what }),
           h('a', { class: 'small guide-link', href: url, target: '_blank', rel: 'noopener noreferrer', text: url.replace(/^https:\/\//, '') })),
         h('div', { class: 'btn-row guide-actions' },
-          h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener noreferrer', text: 'Apri' }),
-          h('button', { class: 'btn small', type: 'button', text: 'Copia il link', onClick: () => copy(url, x.name) })));
-    })));
+          h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener noreferrer', text: 'Apri', attrs: { 'aria-label': `Apri: ${what}` } }),
+          h('button', { class: 'btn small', type: 'button', text: 'Copia il link', attrs: { 'aria-label': `Copia il link: ${what}` }, onClick: () => copy(url, what) })));
+    }))));
 }
 
 export function renderSettings(ctx) {
@@ -66,12 +68,61 @@ export function renderSettings(ctx) {
           h('dt', { text: 'Ambiente' }), h('dd', { text: store.info.demo ? 'Prova, con dati inventati' : store.info.env === 'produzione' ? 'Definitiva (dati veri)' : store.info.env || '—' })),
         admin && store.info.demo ? demoBlock(ctx) : null,
         admin ? exportBlock(ctx) : null)),
-    guidesSection(ctx),
+    h('div', { class: 'grid-2 section' }, pinSection(ctx, admin), accountsSection(ctx)),
+    linksSection(ctx),
     // Importazione da Excel: pronta ma nascosta finché Mattia non decide come farla (14/11).
     admin && IMPORT_VISIBLE ? h('section', { class: 'card card-pad stack section' }, h('h2', { text: 'Importa prenotazioni passate' }), importBlock(ctx)) : null,
     admin ? housesSection(ctx) : null,
     admin ? calendarsSection(ctx) : null,
     admin ? usersSection(ctx) : h('p', { class: 'section muted', text: 'Utenti, case e regole si cambiano solo dall’amministratore.' }));
+}
+
+/* ------------------------- PIN e password in comune ------------------------- */
+
+function pinSection(ctx, admin) {
+  const on = ctx.store.info.pinSet;
+  return h('section', { class: 'card card-pad stack' },
+    h('h2', { text: 'PIN dell’app' }),
+    h('p', { class: 'muted small', text: on ? 'Attivo: si chiede all’apertura e dopo 20 minuti senza usare l’app.'
+      : admin ? 'Non ancora scelto: per ora l’app si apre senza PIN.' : 'Non attivo. Lo sceglie l’amministratore.' }),
+    h('div', { class: 'btn-row' },
+      admin ? h('button', { class: ['btn small', !on && 'primary'], type: 'button', text: on ? 'Cambia il PIN' : 'Scegli il PIN', onClick: () => pinDialog(ctx, on) }) : null,
+      on ? h('button', { class: 'btn small', type: 'button', text: 'Blocca adesso', onClick: () => ctx.lockNow() }) : null));
+}
+
+function accountsSection(ctx) {
+  return h('section', { class: 'card card-pad stack' },
+    h('h2', { text: 'Password in comune' }),
+    h('p', { class: 'muted small', text: 'Bollette, Wi-Fi e portali usati da tutti: nome utente, password e note.' }),
+    h('div', null, h('a', { class: 'btn small', href: '#/password', text: 'Apri' })));
+}
+
+function pinDialog(ctx, on) {
+  const cur = pinInput('PIN attuale');
+  const a = pinInput('Nuovo PIN');
+  const b = pinInput('Ripeti il nuovo PIN');
+  const btn = h('button', { class: 'btn primary', type: 'button', text: 'Salva il PIN', onClick: save });
+  const dlg = openDialog({
+    title: on ? 'Cambia il PIN' : 'Scegli il PIN',
+    content: h('div', { class: 'stack' },
+      h('p', { class: 'muted small', text: 'Sei cifre, uguali per tutti. Comunicalo a voce ai collaboratori: da subito servirà anche a loro.' }),
+      on ? field('PIN attuale', cur) : null, field('Nuovo PIN', a), field('Ripeti il nuovo PIN', b)),
+    actions: [h('button', { class: 'btn', type: 'button', text: 'Annulla', onClick: () => dlg.close() }), btn],
+  });
+  async function save() {
+    dlg.setBanner('');
+    if (on && cur.value.length !== 6) { setFieldError(cur, 'Scrivi il PIN attuale'); cur.focus(); return; }
+    if (a.value.length !== 6) { setFieldError(a, 'Il PIN è di 6 cifre'); a.focus(); return; }
+    if (a.value !== b.value) { setFieldError(b, 'I due PIN non sono uguali'); b.focus(); return; }
+    btn.disabled = true;
+    try {
+      await ctx.store.request('/api/pin/set', { method: 'POST', body: on ? { pin: a.value, current: cur.value } : { pin: a.value } });
+      dlg.close();
+      ctx.toast(on ? 'PIN cambiato: gli altri dispositivi lo chiedono di nuovo' : 'PIN attivo');
+      await ctx.store.load({ force: true });
+      ctx.render();
+    } catch (e) { dlg.setBanner(e.message); } finally { btn.disabled = false; }
+  }
 }
 
 /* ------------------------- Calendari Airbnb e Booking ------------------------- */
@@ -275,6 +326,7 @@ async function logout(e, ctx) {
   }
   ctx.store.forgetMine();
   clearDraft();
+  if (ctx.store.info.pinSet) await ctx.store.request('/api/pin/lock', { method: 'POST', body: {}, timeout: 3000 }).catch(() => {});
   location.href = href;
 }
 

@@ -33,7 +33,12 @@ async function getKeys(teamDomain, fetchImpl, force = false) {
 }
 
 /** Verifica un token di Access. Restituisce l'email o lancia un errore. */
-export async function verifyAccessJwt(token, { teamDomain, aud, fetchImpl = fetch, now = Date.now() }) {
+export async function verifyAccessJwt(token, opts) {
+  return (await verifyAccessToken(token, opts)).email;
+}
+
+/** Come sopra, con l'ora in cui è stato fatto l'accesso: { email, issuedAt } (secondi, o null). */
+export async function verifyAccessToken(token, { teamDomain, aud, fetchImpl = fetch, now = Date.now() }) {
   if (typeof token !== 'string') throw new Error('token');
   const parts = token.split('.');
   if (parts.length !== 3) throw new Error('token');
@@ -62,7 +67,7 @@ export async function verifyAccessJwt(token, { teamDomain, aud, fetchImpl = fetc
   if (typeof payload.nbf === 'number' && payload.nbf > nowS + 30) throw new Error('nbf');
   if (payload.iss !== teamDomain) throw new Error('iss');
   if (typeof payload.email !== 'string' || !payload.email.includes('@')) throw new Error('email');
-  return payload.email.toLowerCase();
+  return { email: payload.email.toLowerCase(), issuedAt: typeof payload.iat === 'number' && payload.iat <= nowS + 30 ? payload.iat : null };
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -74,6 +79,7 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 export async function authenticate(request, env, { fetchImpl = fetch } = {}) {
   const url = new URL(request.url);
   let email = null;
+  let issuedAt = null;
 
   if (env.AUTH_MODE === 'dev') {
     if (!LOCAL_HOSTS.has(url.hostname)) return { status: 500, error: 'Modalità di sviluppo non consentita fuori da localhost.' };
@@ -87,7 +93,7 @@ export async function authenticate(request, env, { fetchImpl = fetch } = {}) {
     const token = request.headers.get('Cf-Access-Jwt-Assertion');
     if (!token) return { status: 401, error: 'Accesso richiesto.' };
     try {
-      email = await verifyAccessJwt(token, { teamDomain, aud, fetchImpl });
+      ({ email, issuedAt } = await verifyAccessToken(token, { teamDomain, aud, fetchImpl }));
     } catch {
       return { status: 401, error: 'Accesso non valido.' };
     }
@@ -113,7 +119,7 @@ export async function authenticate(request, env, { fetchImpl = fetch } = {}) {
   }
 
   if (!user || !user.active) return { status: 403, error: 'Questa email non è autorizzata a usare il gestionale.' };
-  return { user };
+  return { user, issuedAt };
 }
 
 /** Solo per i test. */

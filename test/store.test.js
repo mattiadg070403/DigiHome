@@ -229,3 +229,47 @@ test('dispositivo condiviso: le modifiche in sospeso di un altro utente non part
   assert.equal(s.forgetMine(), 0);
   assert.equal(storage.saved.length, 1);
 });
+
+test('PIN: bloccata non chiede dati e tiene ferma la modifica; dopo il PIN riparte una volta sola', async () => {
+  let open = true;
+  const sent = [];
+  let used = true;
+  const heads = [];
+  const store = createStore({ sleep: async () => {}, storage: { read: () => [], write: () => {} }, wasUsed: () => { const u = used; used = false; return u; },
+    fetchImpl: async (url, opts) => {
+      heads.push(opts.headers['X-Attivo'] || '');
+      const r = (b, s = 200) => new Response(JSON.stringify(b), { status: s });
+      if (!open) return r({ ok: false, code: 'pin', message: 'App bloccata', admin: true, canReset: false }, 423);
+      if (url === '/api/ops') { sent.push(JSON.parse(opts.body)); return r({ ok: true, record: { id: 't1', rev: 2 } }); }
+      return r({ ok: true, pinSet: true, rev: 1, me: { id: 'u', role: 'admin' }, houses: [], users: [], bookings: [], notes: [], tasks: [] });
+    } });
+  await store.load({ force: true });
+  assert.equal(store.info.pinSet, true);
+  open = false;
+  const p = store.mutate('task.create', { id: 't1' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(store.locked, true);
+  assert.equal(store.status.state, 'locked');
+  assert.equal(store.pending, 1);
+  assert.equal(store.lockInfo.admin, true);
+  const n = heads.length;
+  await store.load(); store.retry();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(heads.length, n, 'da bloccata non parte niente');
+  open = true;
+  await store.unlocked();
+  await p;
+  assert.equal(sent.length, 1);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(store.status.state, 'saved');
+  assert.deepEqual(heads.slice(0, 2), ['1', '']); // l'uso si segnala una volta sola
+});
+
+test('20 minuti senza toccare l’app: si blocca; ogni tocco riparte da capo', async () => {
+  const { createIdle } = await import('../public/js/lock.js');
+  let t = 0; let n = 0;
+  const idle = createIdle({ onIdle: () => { n += 1; }, now: () => t });
+  t = 19 * 60000; idle.check(); assert.equal(n, 0);
+  idle.touch(); t = 38 * 60000; idle.check(); assert.equal(n, 0);
+  t = 39 * 60000; idle.check(); assert.equal(n, 1);
+});
